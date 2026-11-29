@@ -1237,6 +1237,7 @@ func fieldCoverageCorpus() []fieldFixture {
 			    "cov_ttl": {"visibility": "private", "ttlSeconds": 120},
 			    "cov_daily": {"visibility": "shared", "write": "own", "dailyWritesPerAuthor": 10},
 			    "cov_registry": {"visibility": "shared", "write": "own", "registry": "public"},
+			    "cov_extends": {"visibility": "private", "extends": {"from": "other-game", "collection": "saves"}},
 			    "cov_hook": {"visibility": "private", "hook": {"file": "hooks/guard.js", "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
 			    "cov_hook_out": {"visibility": "private", "hook": {"file": "dist/guard.js", "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
 			    "cov_dup": {"visibility": "shared", "write": "none", "counters": ["n"], "marks": ["n"]}

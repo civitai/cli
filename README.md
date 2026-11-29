@@ -804,7 +804,7 @@ from static text; test code (`*.test.*`, `*.spec.*`, files named `fake-*`,
 `test-*` or `mock-*`, and `__tests__/`, `__mocks__/`, `testing/`) is not read
 for the storage ones. The storage features civitai.com does not accept yet
 (`kind` "log", `write` "anyone"/"owner", `ttlSeconds`, `dailyWritesPerAuthor`,
-`registry`)
+`registry`, `extends`)
 are also warnings: the server refuses them at submit today, but enables each
 with a server-side switch, so an installed CLI must not refuse them outright.
 A permission `hook` is a warning too: civitai.com accepts a new or changed hook
@@ -939,6 +939,10 @@ without it, lists what it left out, and is sent with the submission
 who reviews it. A server without platform updates prints nothing, and a client
 check that fails warns and the submit goes ahead (the server's check still
 applies).
+
+When the server refuses a storage `extends`, the error lists each refused
+collection on its own line with the reason the server gave (`extends_limit`,
+`extends_not_exportable`, …) and what it means.
 
 That last ceiling is **10485760 bytes** of base64 JSON body, and `app submit`
 refuses **before uploading**, so an oversize bundle costs you nothing. The number
