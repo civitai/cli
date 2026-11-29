@@ -353,14 +353,15 @@ func (e *PlatformUpdateMissingError) Is(target error) bool { return target == Er
 // 🔴 TOLERANT OF THE SHAPE. Only the code decides; `details.updates` is decoded
 // on its own, and a details this client cannot read (absent, another shape, a
 // future one) leaves Updates nil — the refusal is still recognised and the
-// server's message still printed. Any other code, or none, is serverError's.
+// server's message still printed. Any other code, or none, is serverError's,
+// followed by the body's storageExtendsErrors lines when it carries any.
 func submitRefusal(status int, raw []byte) error {
 	var head struct {
 		Code    string          `json:"code"`
 		Details json.RawMessage `json:"details"`
 	}
 	if json.Unmarshal(raw, &head) != nil || head.Code != PlatformUpdateMissingCode {
-		return serverError(status, raw)
+		return withStorageExtendsErrors(serverError(status, raw), raw)
 	}
 	e := &PlatformUpdateMissingError{Status: status, Message: serverMessage(raw)}
 	var details struct {
