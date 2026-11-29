@@ -215,6 +215,15 @@ func storageFeatureGateWarnings(generic any) []Finding {
 				at+".registry", "collections published to registries",
 				"remove it to keep the collection on Civitai only")))
 		}
+		// extensions (civitai #10805): the server's parseCollection checks the
+		// `extends` SHAPE first, then that the collection is private docs without
+		// keyedBy (extends_requires_private), and only then the switch
+		// (extends_not_available). The schema states the first two as errors
+		// here, so the gate fires only for an extension that passes both.
+		if extendsGateApplies(c.decl, vis) {
+			out = append(out, newFinding(childField(at, "extends"), storageNotYet(
+				at+".extends", "extensions of another app's collection", "remove extends for now")))
+		}
 		// hooks: the server's cohort gate (storage-hooks.ts pinStorageHooks) runs
 		// on the RAW declared hooks, BEFORE resolveDeclaredHooks checks their
 		// shape — so at submit a malformed hook from an author outside the
@@ -229,6 +238,36 @@ func storageFeatureGateWarnings(generic any) []Finding {
 		}
 	}
 	return out
+}
+
+// extendsGateApplies mirrors the server reaching its extends_not_available
+// refusal: `extends` is an object holding only `from` and `collection`, each
+// well-formed (parseExtendsShape), on a private collection whose kind is not
+// "log" and that declares no keyedBy.
+func extendsGateApplies(decl map[string]any, vis string) bool {
+	ext, ok := decl["extends"].(map[string]any)
+	if !ok {
+		return false
+	}
+	for key := range ext {
+		if key != "from" && key != "collection" {
+			return false
+		}
+	}
+	if from, ok := ext["from"].(string); !ok || !appStorageImportFromRe.MatchString(from) {
+		return false
+	}
+	if name, ok := ext["collection"].(string); !ok || !appStorageCollectionNameRe.MatchString(name) {
+		return false
+	}
+	if vis != "private" {
+		return false
+	}
+	if kind, _ := decl["kind"].(string); kind == "log" {
+		return false
+	}
+	_, keyed := decl["keyedBy"]
+	return !keyed
 }
 
 // Mirrors of the server's hook shape (APP_STORAGE_HOOK_FILE_PATTERN,

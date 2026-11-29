@@ -194,6 +194,8 @@ func findingFieldLedger() []fieldExpectation {
 			"the remedy is to delete this key from the collection"},
 		{".registry is not available yet", "storage.collections.cov_registry.registry",
 			"the remedy is to delete this key from the collection"},
+		{".extends is not available yet", "storage.collections.cov_extends.extends",
+			"the remedy is to delete this key from the collection, as the server's message says"},
 		{".hook is in a limited rollout", "storage.collections.cov_hook.hook",
 			"the hook as a whole is what the rollout gates; its remedy (keep the approved one, or " +
 				"remove it) is an edit to this key"},

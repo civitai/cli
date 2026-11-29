@@ -125,7 +125,7 @@ const featureGateSuffix = " civitai.com refuses this at submit today; it is a wa
 	"error, because the platform enables these features with a server-side switch and a CLI already " +
 	"installed must not refuse a manifest the server has started to accept."
 
-// TestStorageFeaturesNotYetAvailableAreWarnings — the six features the schema
+// TestStorageFeaturesNotYetAvailableAreWarnings — the seven features the schema
 // ADMITS (it carries the whole declaration shape) and the server refuses today
 // through APP_STORAGE_ENABLED_FEATURES.
 //
@@ -201,6 +201,17 @@ func TestStorageFeaturesNotYetAvailableAreWarnings(t *testing.T) {
 			server: `storage.collections.public_recipes.registry is not available yet — collections ` +
 				`published to registries arrive in a later phase of App Storage; remove it to keep the ` +
 				`collection on Civitai only.`,
+		},
+		{
+			// civitai #10805. The server's covering-import check runs only once
+			// the switch is on, so no import is declared here.
+			name: "extends", collection: "game_notes",
+			decl:   `{"visibility":"private","extends":{"from":"other-game","collection":"saves"}}`,
+			twin:   `{"visibility":"private"}`,
+			scopes: []string{"apps:storage"},
+			field:  "storage.collections.game_notes.extends",
+			server: `storage.collections.game_notes.extends is not available yet — extensions of ` +
+				`another app's collection arrive in a later phase of App Storage; remove extends for now.`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -312,8 +323,8 @@ func TestVendoredSchemaStillStatesTheFeatureGates(t *testing.T) {
 		{"storage", norm(doc.Properties.Storage.Description),
 			"This schema describes the WHOLE declaration, including features the platform does not " +
 				"accept yet: today the server's manifest validation refuses `kind` \"log\", `ttlSeconds`, " +
-				"`dailyWritesPerAuthor`, `write` \"anyone\" and `write` \"owner\" with a message saying they " +
-				"are not available yet, so those validate offline and are rejected at submit."},
+				"`dailyWritesPerAuthor`, `write` \"anyone\", `write` \"owner\" and `extends` with a message " +
+				"saying they are not available yet, so those validate offline and are rejected at submit."},
 		{"kind", prop("kind"),
 			"RESERVED: civitai.com refuses \"log\" until log collections are enabled, so declare \"docs\" (or omit `kind`)."},
 		{"write (anyone)", prop("write"),
@@ -332,6 +343,8 @@ func TestVendoredSchemaStillStatesTheFeatureGates(t *testing.T) {
 				"not declare it yet."},
 		{"registry", prop("registry"),
 			"RESERVED — civitai.com refuses this field until publishing to registries is enabled, so do not declare it yet."},
+		{"extends", prop("extends"),
+			"RESERVED — civitai.com refuses this field until extensions are enabled, so do not declare it yet."},
 		// Not a gate since civitai#8126: hooks are ON, rolled out per author. The
 		// sentence pins THAT, so a change to the rollout (or a revert to RESERVED)
 		// re-reads storageHookRolloutWarning on the re-vendor PR.
@@ -376,6 +389,38 @@ func TestStorageFeatureGateOrderMirrorsTheServer(t *testing.T) {
 			for _, f := range append(append([]Finding{}, res.Errors...), res.Warnings...) {
 				if strings.Contains(f.Message, "is not available yet") || strings.Contains(f.Message, "is in a limited rollout") {
 					t.Errorf("feature gate fired on a value the server rejects for another reason first: %s", f.Message)
+				}
+			}
+		})
+	}
+}
+
+// TestStorageExtendsGateOrderMirrorsTheServer — the server's parseCollection
+// checks the `extends` shape (parseExtendsShape), then private docs without
+// keyedBy (extends_requires_private), and only then the switch
+// (extends_not_available). Each row is refused by the schema here for one of
+// the earlier reasons, so the extends gate must stay quiet. Only the extends
+// field is read: the log row also draws the kind "log" gate, as on the server.
+func TestStorageExtendsGateOrderMirrorsTheServer(t *testing.T) {
+	const field = "storage.collections.tallies.extends"
+	for _, tc := range []struct{ name, decl string }{
+		{"on a shared collection", `{"visibility":"shared","write":"own","extends":{"from":"other-game","collection":"saves"}}`},
+		{"on a log collection", `{"visibility":"private","kind":"log","extends":{"from":"other-game","collection":"saves"}}`},
+		{"with keyedBy", `{"visibility":"private","keyedBy":"viewer","extends":{"from":"other-game","collection":"saves"}}`},
+		{"with an unknown key", `{"visibility":"private","extends":{"from":"other-game","collection":"saves","access":"read"}}`},
+		{"with a malformed from", `{"visibility":"private","extends":{"from":"Other_Game","collection":"saves"}}`},
+		{"with a malformed collection", `{"visibility":"private","extends":{"from":"other-game","collection":"Saves"}}`},
+		{"without collection", `{"visibility":"private","extends":{"from":"other-game"}}`},
+		{"that is not an object", `{"visibility":"private","extends":"other-game"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := manifestOnlyResult(t, docManifest(oneCollection("tallies", tc.decl), "apps:storage"))
+			if len(res.Errors) == 0 {
+				t.Fatal("the schema accepted it — this row no longer exercises the ordering")
+			}
+			for _, f := range append(append([]Finding{}, res.Errors...), res.Warnings...) {
+				if f.Field == field && strings.Contains(f.Message, "is not available yet") {
+					t.Errorf("extends gate fired on a declaration the server refuses for another reason first: %s", f.Message)
 				}
 			}
 		})
