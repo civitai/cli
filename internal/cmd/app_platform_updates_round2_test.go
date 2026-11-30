@@ -559,3 +559,59 @@ func TestPlatformUpdateHeldOutsideGitIsReportedMerged(t *testing.T) {
 		t.Fatalf("resolve calls = %+v, want merged with no commit", got)
 	}
 }
+
+// --- a repository git refuses is not "outside git" ---
+
+// puRefusedRepo runs `app platform-updates` on dir and asserts the refusal:
+// ErrUnmergedPlatformUpdate, one line naming git's error and wantFix, nothing
+// written, nothing reported.
+func puRefusedRepo(t *testing.T, e *puEnv, dir, wantFatal, wantFix string) {
+	t.Helper()
+	_, errOut, err := run(t, "app", "platform-updates", dir)
+	if !errors.Is(err, ErrUnmergedPlatformUpdate) {
+		t.Fatalf("want ErrUnmergedPlatformUpdate, got %v\n%s", err, errOut)
+	}
+	if msg := err.Error(); strings.Contains(msg, "\n") || !strings.Contains(msg, wantFatal) || !strings.Contains(msg, wantFix) ||
+		!strings.Contains(msg, "nothing was applied or reported") {
+		t.Fatalf("error =\n%s\nwant one line with %q and %q", msg, wantFatal, wantFix)
+	}
+	if got := puReadFile(t, filepath.Join(dir, "main.js")); got != puImportOld+puMainBody {
+		t.Fatalf("main.js was written: %q", got)
+	}
+	if got := e.fake.resolved(); len(got) != 0 || e.fake.resolveNoShaAttempts != 0 {
+		t.Fatalf("reported: %+v (no-sha requests %d)", got, e.fake.resolveNoShaAttempts)
+	}
+}
+
+// 🔴 Dubious ownership (WSL /mnt/c, a bind mount, a sudo clone): git refuses
+// the checkout; it must not be treated as a plain directory.
+func TestPlatformUpdateDubiousOwnershipCheckoutIsNotOutsideGit(t *testing.T) {
+	e := newPUEnv(t, puStaticSeed(t))
+	puStaticUpdate(t, e)
+	dev := newForeignRepo(t, puStaticSeed(t))
+	t.Setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+	puRefusedRepo(t, e, dev, "fatal: detected dubious ownership in repository",
+		"if you trust it, run `git config --global --add safe.directory "+dev+"`")
+}
+
+// 🔴 A `.git` FILE pointing at a missing gitdir: git says "not a git
+// repository", but a .git exists — a broken checkout, not a plain directory.
+func TestPlatformUpdateBrokenGitFileIsNotOutsideGit(t *testing.T) {
+	e := newPUEnv(t, puStaticSeed(t))
+	puStaticUpdate(t, e)
+	dir := puNonGitApp(t, puStaticSeed(t))
+	if err := os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: "+filepath.Join(t.TempDir(), "gone")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	puRefusedRepo(t, e, dir, "fatal: not a git repository", "repair the repository until `git status` works there")
+}
+
+// A bare repository has no .git and git does not say "not a git repository":
+// only git's own verdict lets a directory count as outside git.
+func TestPlatformUpdateBareRepositoryIsNotOutsideGit(t *testing.T) {
+	e := newPUEnv(t, puStaticSeed(t))
+	puStaticUpdate(t, e)
+	dir := puNonGitApp(t, puStaticSeed(t))
+	mustGit(t, dir, "init", "-q", "--bare")
+	puRefusedRepo(t, e, dir, "fatal: this operation must be run in a work tree", "repair the repository")
+}

@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -251,6 +252,14 @@ func mergePlatformUpdatesWith(ctx context.Context, api platformUpdateAPI, out io
 		r.toplevel = strings.TrimSpace(top)
 	} else if errors.Is(err, errGitUnavailable) {
 		return 0, fmt.Errorf("%w: git is not installed, so %d platform update(s) from Civitai staff cannot be applied to %s", ErrUnmergedPlatformUpdate, n, dir)
+	} else if !puOutsideGit(dir, top) {
+		// 🔴 A CHECKOUT GIT REFUSES IS NOT "OUTSIDE GIT". Dubious ownership (WSL
+		// /mnt/c, a Docker bind mount, a sudo clone), a `.git` file pointing at a
+		// missing gitdir, a bare repository: treated as a plain directory, the
+		// update would be written uncommitted and reported merged with no commit.
+		// Nothing is applied or reported; git's own error and the fix, in one line.
+		return 0, fmt.Errorf("%w: git cannot use the repository at %s (%s), so nothing was applied or reported — %s, then run the command again",
+			ErrUnmergedPlatformUpdate, dir, puGitFatal(top), puGitFix(top))
 	}
 	if isCheckout {
 		// 🔴 NEVER `git merge` INTO UNCOMMITTED CHANGES TO THE APP: the owner's
@@ -303,6 +312,49 @@ func mergePlatformUpdatesWith(ctx context.Context, api platformUpdateAPI, out io
 		}
 	}
 	return merged, nil
+}
+
+// puOutsideGit: rev-parse's failure means dir is in no repository — git said
+// "not a git repository" AND no `.git` (directory or file) exists in dir or any
+// parent. Anything else is a repository git would not use.
+func puOutsideGit(dir, gitOut string) bool {
+	if !strings.Contains(gitOut, "not a git repository") {
+		return false
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return false
+	}
+	for d := abs; ; d = filepath.Dir(d) {
+		if _, err := os.Lstat(filepath.Join(d, ".git")); err == nil || !errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+		if filepath.Dir(d) == d {
+			return true
+		}
+	}
+}
+
+// puSafeDirectoryRe is git's own suggested fix for dubious ownership.
+var puSafeDirectoryRe = regexp.MustCompile(`git config --global --add safe\.directory \S.*`)
+
+// puGitFatal is git's `fatal:` line, sanitised.
+func puGitFatal(out string) string {
+	for _, l := range strings.Split(out, "\n") {
+		if l = strings.TrimSpace(l); strings.HasPrefix(l, "fatal:") {
+			return puText(l)
+		}
+	}
+	return gitErrLine(out)
+}
+
+// puGitFix is what to do about it: git's own safe.directory command when it
+// printed one, otherwise to repair the repository until `git status` works.
+func puGitFix(out string) string {
+	if m := puSafeDirectoryRe.FindString(out); m != "" {
+		return "if you trust it, run `" + puText(strings.TrimSpace(m)) + "`"
+	}
+	return "repair the repository until `git status` works there (or move the app out of it)"
 }
 
 // uncommittedAppPaths is the TRACKED half of `app submit`'s dirty-tree verdict
