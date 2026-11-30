@@ -398,6 +398,12 @@ func (r *platformUpdateRun) mergeOne(ctx context.Context, u appapi.PlatformUpdat
 	_, symErr := platformGit(r.dir, "symbolic-ref", "-q", "HEAD")
 	detached := symErr != nil
 
+	// An UNBORN HEAD (a fresh `git init`, nothing committed) has no history to
+	// share or merge into: the 3-way apply, rooted at the app directory.
+	if _, err := platformGit(r.dir, "rev-parse", "--verify", "-q", "HEAD"); err != nil {
+		return r.applyTree(ctx, u, verified, r.dir, r.dir, true)
+	}
+
 	// Already in this history (merged by hand — the way out of a conflict — or
 	// merged by an earlier run whose report did not reach the server): report
 	// it merged with HEAD, merge nothing. HEAD is a commit that contains the
@@ -423,10 +429,8 @@ func (r *platformUpdateRun) mergeOne(ctx context.Context, u appapi.PlatformUpdat
 	// repository's history; a checkout of the build repository (which `app
 	// pull` keeps syncing from it) or of any other unrelated history cannot
 	// merge it — git refuses unrelated histories, and forcing it would graft the
-	// whole source history in. That is not a conflict either, so nothing is
-	// reported: the update stays pending, and the owner is told how to get it.
-	// Exit 1 with no output is git's "none found"; any other failure (an unborn
-	// HEAD, say) falls through to the merge, which reports for itself.
+	// whole source history in. Exit 1 with no output is git's "none found" (an
+	// unborn HEAD is caught above).
 	//
 	// So such a checkout — the build repository, or the developer's own
 	// repository with its own history (an app whose source is on GitHub) — gets
@@ -440,6 +444,33 @@ func (r *platformUpdateRun) mergeOne(ctx context.Context, u appapi.PlatformUpdat
 	// Shared history, so the update's paths are relative to the checkout root.
 	if r.dirtyApp {
 		return r.applyTree(ctx, u, verified, r.toplevel, r.dir, true)
+	}
+
+	// 🔴 ALREADY HELD, BY CONTENT: a hand merge (the way out of a conflict, made
+	// as an ordinary commit rather than a merge of the recorded sha) is not in the
+	// history, so `git merge` would conflict on it every run. The 3-way plan
+	// answers first, by the server's containment rule: held → merge nothing,
+	// report it merged with HEAD. A plan with no conflicts also decides what a
+	// `git merge` conflict below means: git's merge base and text rules (CRLF,
+	// say) can conflict where the update applies cleanly — then the 3-way apply.
+	planClean := false
+	if base, berr := puUpdateBase(r.dir, u); berr == nil {
+		if pfiles, ferr := puUpdateFiles(r.dir, base, sha); ferr == nil {
+			if w, c, ins, perr := puPlan(r.toplevel, r.dir, base, u, pfiles); perr == nil {
+				if len(w) == 0 && len(c) == 0 && len(ins) == 0 {
+					if r.report != nil {
+						r.report.AlreadyApplied = append(r.report.AlreadyApplied, u.ID)
+					}
+					held := make([]string, 0, len(pfiles))
+					for _, f := range pfiles {
+						held = append(held, f.Path)
+					}
+					r.reportHeld(ctx, u, r.toplevel, held)
+					return false, nil
+				}
+				planClean = len(c) == 0
+			}
+		}
 	}
 
 	if u.Status == appapi.PlatformUpdateStatusConflicted {
@@ -474,6 +505,11 @@ func (r *platformUpdateRun) mergeOne(ctx context.Context, u appapi.PlatformUpdat
 			return false, fmt.Errorf("%w: git could not complete the merge of platform update %s (commit %s) into %s (the merge was aborted): %s",
 				ErrUnmergedPlatformUpdate, u.ID, sha, r.dir, gitErrLine(mergeOut))
 		}
+		if planClean {
+			// git conflicts, the update's own 3-way apply does not (aborted above,
+			// so the tree is HEAD again).
+			return r.applyTree(ctx, u, verified, r.toplevel, r.dir, true)
+		}
 		r.resolve(ctx, u, appapi.PlatformUpdateConflicted, "") // not again for one already conflicted
 		fmt.Fprintf(r.out, "Platform update %s (commit %s) conflicts with your changes in %s, so nothing was merged (the merge was aborted).\n", u.ID, sha, r.dir)
 		printPlatformUpdateSummary(r.out, u, verified, true)
@@ -490,7 +526,7 @@ func (r *platformUpdateRun) mergeOne(ctx context.Context, u appapi.PlatformUpdat
 			Resolve: "Merge the recorded commit by hand: " + r.handMergeCommand(u.Branch, sha) + " — then resolve the conflicts and commit."}
 		if base, berr := puUpdateBase(r.dir, u); berr == nil {
 			if pfiles, ferr := puUpdateFiles(r.dir, base, sha); ferr == nil {
-				if _, cf, perr := puPlan(r.toplevel, r.dir, base, u, pfiles); perr == nil {
+				if _, cf, _, perr := puPlan(r.toplevel, r.dir, base, u, pfiles); perr == nil {
 					c.Files = cf
 					r.printConflictFiles(cf)
 				}
@@ -518,7 +554,7 @@ func (r *platformUpdateRun) mergeOne(ctx context.Context, u appapi.PlatformUpdat
 		r.resolve(ctx, u, appapi.PlatformUpdateMerged, mergeSha)
 	}
 	if r.report != nil {
-		var paths []string
+		var paths []string // [] in JSON: writePlatformUpdateReport
 		for _, p := range u.Paths {
 			paths = append(paths, puText(p.Path))
 		}
@@ -780,7 +816,10 @@ func platformUpdatesFromRefusal(missing *appapi.PlatformUpdateMissingError) []ap
 	}
 	ups := make([]appapi.PlatformUpdate, 0, len(missing.Updates))
 	for _, m := range missing.Updates {
-		if !platformUpdateShaRe.MatchString(m.CommitSha) || !platformUpdateIDRe.MatchString(m.ID) {
+		// An update the server could not read cannot be applied by anyone: the
+		// retry would only be refused again. The refusal is explained instead,
+		// with the server's note that staff can withdraw it.
+		if m.Unreadable || !platformUpdateShaRe.MatchString(m.CommitSha) || !platformUpdateIDRe.MatchString(m.ID) {
 			return nil
 		}
 		u := appapi.PlatformUpdate{ID: m.ID, CommitSha: m.CommitSha, BaseCommitSha: m.BaseCommitSha, Reason: m.Reason}
@@ -815,6 +854,10 @@ func platformUpdateMissingRefusal(warn io.Writer, missing *appapi.PlatformUpdate
 			}
 			if reason := puText(strings.TrimSpace(u.Reason)); reason != "" {
 				line += ": " + reason
+			}
+			if u.Unreadable {
+				// The server's own note (platform-update-bundle-check.ts UNREADABLE_NOTE).
+				line += " [its files could not be read from the source repo; Civitai staff can withdraw it]"
 			}
 			fmt.Fprintln(warn, line)
 			if len(u.Paths) > 0 {

@@ -467,8 +467,8 @@ func TestPlatformUpdateAppliesBesideADirtyTree(t *testing.T) {
 	if st := mustGitOut(t, e.dir, "status", "--porcelain", "--untracked-files=no"); st != " M shared.txt\n" {
 		t.Fatalf("status = %q", st)
 	}
-	if got := e.fake.resolved(); len(got) != 0 {
-		t.Fatalf("resolve called for a 3-way apply: %+v", got)
+	if got := e.fake.resolved(); len(got) != 1 || got[0] != (puResolve{puID, "merged", e.head(t)}) {
+		t.Fatalf("resolve calls = %+v, want merged with the apply commit", got)
 	}
 }
 

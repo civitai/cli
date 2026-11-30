@@ -1,0 +1,21 @@
+{
+  "name": "fixture-app",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@civitai/app-sdk": "^0.96.0",
+    "@civitai/blocks-react": "^0.88.0",
+    "@civitai/sdk": "0.34.0",
+    "react": "^19.0.0"
+  },
+  "devDependencies": {
+    "@civitai/cli": "^1.42.1",
+    "eslint": "^9.12.6",
+    "vite": "^6.2.7",
+    "vitest": "^3.1.9"
+  }
+}

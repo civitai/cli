@@ -291,6 +291,9 @@ type MissingPlatformUpdate struct {
 	// and submit again without asking the developer to.
 	CommitSha     string
 	BaseCommitSha string
+	// Unreadable: the server could not read the update's commits from the
+	// source repository, so no client can apply it; staff can withdraw it.
+	Unreadable bool
 }
 
 // decodeMissingPlatformUpdate reads one entry. `by` may be {username} or a bare
@@ -304,6 +307,7 @@ func decodeMissingPlatformUpdate(raw json.RawMessage) (MissingPlatformUpdate, bo
 		Paths         json.RawMessage `json:"paths"`
 		CommitSha     json.RawMessage `json:"commitSha"`
 		BaseCommitSha json.RawMessage `json:"baseCommitSha"`
+		Unreadable    json.RawMessage `json:"unreadable"`
 	}
 	if json.Unmarshal(raw, &in) != nil {
 		return MissingPlatformUpdate{}, false
@@ -312,6 +316,7 @@ func decodeMissingPlatformUpdate(raw json.RawMessage) (MissingPlatformUpdate, bo
 	// Read leniently: a sha in another shape is left empty, never fatal.
 	_ = json.Unmarshal(in.CommitSha, &u.CommitSha)
 	_ = json.Unmarshal(in.BaseCommitSha, &u.BaseCommitSha)
+	_ = json.Unmarshal(in.Unreadable, &u.Unreadable)
 	var byObj struct {
 		Username *string `json:"username"`
 	}

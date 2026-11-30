@@ -50,10 +50,13 @@ func newForeignRepo(t *testing.T, files map[string]string) string {
 	}
 	mustGit(t, dir, "init", "-q", "-b", "main")
 	for p, c := range files {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, p)), 0o755); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(filepath.Join(dir, p), []byte(c), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		mustGit(t, dir, "add", "--", p)
+		mustGit(t, dir, "--literal-pathspecs", "add", "--", p)
 	}
 	mustGit(t, dir, "commit", "-q", "-m", "developer's own history")
 	return dir
@@ -154,6 +157,9 @@ func TestSubmitAutoAppliesPlatformUpdateToAForeignRepo(t *testing.T) {
 	if got := string(e.fake.submitBody["sourceCommit"]); got != `"`+after+`"` {
 		t.Fatalf("sourceCommit = %s, want the update commit %s", got, after)
 	}
+	if got := e.fake.resolved(); len(got) != 1 || got[0] != (puResolve{puID, "merged", after}) {
+		t.Fatalf("resolve calls = %+v, want merged with the update commit %s", got, after)
+	}
 }
 
 // A directory that is not a git checkout (every scaffolded app starts that
@@ -181,6 +187,10 @@ func TestSubmitAutoAppliesPlatformUpdateToANonGitDir(t *testing.T) {
 	wantLine := "Applied Civitai platform update " + puID + " to main.js (" + puStaff + ": " + puReason + ").\n"
 	if !strings.Contains(errOut, wantLine) {
 		t.Fatalf("want on stderr:\n%s\ngot:\n%s", wantLine, errOut)
+	}
+	// No commit to name, and the server's resolve requires one: not reported.
+	if got := e.fake.resolved(); len(got) != 0 {
+		t.Fatalf("reported outside a checkout: %+v", got)
 	}
 }
 
@@ -210,8 +220,9 @@ func TestSubmitPlatformUpdateAlreadyAppliedIsANoop(t *testing.T) {
 	if e.fake.submitBody == nil {
 		t.Fatal("the submit route was not reached")
 	}
-	if len(e.fake.resolved()) != 0 {
-		t.Fatalf("resolve called: %+v", e.fake.resolved())
+	// Held at HEAD: reported merged with HEAD, so it stops being listed.
+	if got := e.fake.resolved(); len(got) != 1 || got[0] != (puResolve{puID, "merged", before}) {
+		t.Fatalf("resolve calls = %+v, want merged with HEAD %s", got, before)
 	}
 }
 

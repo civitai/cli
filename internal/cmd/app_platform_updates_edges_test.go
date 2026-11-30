@@ -267,8 +267,8 @@ func TestPlatformUpdateUnrelatedHistoryIsAppliedNotMerged(t *testing.T) {
 	if !strings.Contains(out, want) {
 		t.Fatalf("want:\n%s\ngot:\n%s", want, out)
 	}
-	if got := e.fake.resolved(); len(got) != 0 {
-		t.Fatalf("resolve called for an unrelated history: %+v", got)
+	if got := e.fake.resolved(); len(got) != 1 || got[0] != (puResolve{puID, "merged", head}) {
+		t.Fatalf("resolve calls = %+v, want merged with the apply commit %s", got, head)
 	}
 	if hasMergeHead(t, e.dir) {
 		t.Fatal("a merge was left in progress")
@@ -316,8 +316,8 @@ func TestSubmitAppliesToACheckoutWithUnrelatedHistory(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(e.dir, "UPDATE.md")); err != nil || string(b) != "x\n" {
 		t.Fatalf("the update was not applied: %q %v", b, err)
 	}
-	if len(stub.resolved()) != 0 {
-		t.Fatalf("resolve called: %+v", stub.resolved())
+	if got := stub.resolved(); len(got) != 1 || got[0] != (puResolve{puID, "merged", e.head(t)}) {
+		t.Fatalf("resolve calls = %+v, want merged with HEAD", got)
 	}
 }
 
@@ -510,8 +510,8 @@ func TestPlatformUpdateDirtyCheckIsScopedToTheAppDirectory(t *testing.T) {
 		if st := mustGitOut(t, e.dir, "status", "--porcelain", "--untracked-files=no"); st != " M apps/my-block/app.txt\n" {
 			t.Fatalf("status = %q, want only the owner's change left", st)
 		}
-		if len(stub.resolved()) != 0 {
-			t.Fatalf("resolve called: %+v", stub.resolved())
+		if got := stub.resolved(); len(got) != 1 || got[0] != (puResolve{puID, "merged", e.head(t)}) {
+			t.Fatalf("resolve calls = %+v, want merged with HEAD", got)
 		}
 	})
 	t.Run("a dirty file the update changes: merged into it, left uncommitted", func(t *testing.T) {
@@ -535,6 +535,10 @@ func TestPlatformUpdateDirtyCheckIsScopedToTheAppDirectory(t *testing.T) {
 		}
 		if !strings.Contains(out, "; it is not committed, because you have uncommitted changes to the same file(s).\n") {
 			t.Fatalf("no notice:\n%s", out)
+		}
+		// In no commit, so not reported merged.
+		if got := stub.resolved(); len(got) != 0 {
+			t.Fatalf("reported an uncommitted apply: %+v", got)
 		}
 	})
 }

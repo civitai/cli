@@ -934,8 +934,11 @@ that is not a git checkout, a tree with uncommitted changes — the update is
 applied to the working tree with a **3-way merge** per file, so your own edits
 to the same files are kept; in a git checkout the files it wrote are committed
 on their own (unless you have uncommitted changes to one of them), and one line
-says what was applied and why. A file that already carries the update's change
-is left alone. Submit **refuses** only on a **conflict**, printing the update's
+says what was applied and why; once a commit holds it, Civitai is told it was
+merged. A file that already carries the update's change is left alone (a
+`package.json` or `pnpm-lock.yaml` counts once it has the update's dependency
+versions), and a CRLF working copy stays CRLF. A `pnpm-lock.yaml` that cannot be
+merged is never merged by hand: the command says to run `pnpm install`. Submit **refuses** only on a **conflict**, printing the update's
 id, reason and sender, each conflicting file with the hunk, and the update's own
 change to that file: edit the file to carry it and submit again.
 `civitai app platform-updates [dir] --json` does the same without submitting and

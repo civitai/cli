@@ -33,7 +33,10 @@ app whose source is on GitHub), a directory that is not a git checkout, a tree
 with uncommitted changes — gets the update applied to the working tree with a
 3-way merge per file: your own edits to the same files are kept. In a git
 checkout the files the update wrote are committed on their own, unless you
-have uncommitted changes to one of them.
+have uncommitted changes to one of them; once a commit holds the update,
+Civitai is told it was merged. A CRLF working copy stays CRLF. A pnpm-lock.yaml
+that cannot be merged is left alone and the command asks for ` + "`pnpm install`" + `;
+it counts as applied once it resolves the update's versions.
 
 On a conflict nothing of that update is written, and the command exits non-zero
 naming the update, its reason and sender, each conflicting file with the hunk,
@@ -53,16 +56,26 @@ stderr.`,
 			if len(args) == 1 {
 				dir = args[0]
 			}
+			// With --json every failure is a JSON document too, so an agent never
+			// has to parse a bare error line.
+			fail := func(slug string, err error) error {
+				if jsonOut {
+					rep := newPlatformUpdateReport(slug)
+					rep.Status, rep.Error = "error", puText(err.Error())
+					_ = writePlatformUpdateReport(cmd, rep)
+				}
+				return err
+			}
 			m, err := manifest.Load(dir)
 			if err != nil {
-				return err
+				return fail("", err)
 			}
 			cfg, err := config.Load()
 			if err != nil {
-				return err
+				return fail(m.BlockID, err)
 			}
 			if cfg.Token() == "" {
-				return civitai.Tag(civitai.ErrUnauthorized, fmt.Errorf("no token configured — run `civitai login` (or set CIVITAI_TOKEN)"))
+				return fail(m.BlockID, civitai.Tag(civitai.ErrUnauthorized, fmt.Errorf("no token configured — run `civitai login` (or set CIVITAI_TOKEN)")))
 			}
 			client := appapi.NewWithSource(cfg.BaseURL(), auth.New(cfg), "")
 			return runAppPlatformUpdates(cmd, client, client.GetForgejoCloneInfo, dir, m.BlockID, jsonOut)
@@ -81,7 +94,7 @@ func runAppPlatformUpdates(cmd *cobra.Command, api platformUpdateAPI, cloneInfo 
 	if jsonOut {
 		human = cmd.ErrOrStderr()
 	}
-	rep := &PlatformUpdateReport{Slug: slug, Applied: []PlatformUpdateApplied{}, AlreadyApplied: []string{}, Conflicts: []PlatformUpdateConflict{}}
+	rep := newPlatformUpdateReport(slug)
 	updates, err := listPendingPlatformUpdates(ctx, api, slug)
 	if err == nil && len(updates) == 0 && !jsonOut {
 		fmt.Fprintf(human, "No pending platform updates for %s.\n", slug)
@@ -107,11 +120,31 @@ func runAppPlatformUpdates(cmd *cobra.Command, api platformUpdateAPI, cloneInfo 
 			rep.Status = "error"
 			rep.Error = puText(err.Error())
 		}
-		enc := json.NewEncoder(cmd.OutOrStdout())
-		enc.SetIndent("", "  ")
-		if eerr := enc.Encode(rep); eerr != nil && err == nil {
+		if eerr := writePlatformUpdateReport(cmd, rep); eerr != nil && err == nil {
 			return eerr
 		}
 	}
 	return err
+}
+
+func newPlatformUpdateReport(slug string) *PlatformUpdateReport {
+	return &PlatformUpdateReport{Slug: slug, Applied: []PlatformUpdateApplied{}, AlreadyApplied: []string{}, Conflicts: []PlatformUpdateConflict{}}
+}
+
+// writePlatformUpdateReport prints rep as one JSON document on stdout; every
+// list is [], never null.
+func writePlatformUpdateReport(cmd *cobra.Command, rep *PlatformUpdateReport) error {
+	for i := range rep.Applied {
+		if rep.Applied[i].Files == nil {
+			rep.Applied[i].Files = []string{}
+		}
+	}
+	for i := range rep.Conflicts {
+		if rep.Conflicts[i].Files == nil {
+			rep.Conflicts[i].Files = []PlatformUpdateConflictFile{}
+		}
+	}
+	enc := json.NewEncoder(cmd.OutOrStdout())
+	enc.SetIndent("", "  ")
+	return enc.Encode(rep)
 }

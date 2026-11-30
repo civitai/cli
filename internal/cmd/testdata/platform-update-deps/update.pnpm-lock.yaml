@@ -1,0 +1,94 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      '@civitai/app-sdk':
+        specifier: ^0.96.0
+        version: 0.96.0(react@19.0.0)
+      '@civitai/blocks-react':
+        specifier: ^0.88.0
+        version: 0.88.0(react@19.0.0)(vite@6.0.5)
+      '@civitai/sdk':
+        specifier: 0.34.0
+        version: 0.34.0
+      'react':
+        specifier: ^19.0.0
+        version: 19.0.0
+    devDependencies:
+      '@civitai/cli':
+        specifier: ^1.40.3
+        version: 1.40.3
+      'eslint':
+        specifier: ^9.10.0
+        version: 9.10.0
+      'vite':
+        specifier: ^6.0.5
+        version: 6.0.5
+      'vitest':
+        specifier: ^3.0.4
+        version: 3.0.4(vite@6.0.5)
+
+packages:
+
+  '@civitai/app-sdk@0.96.0':
+    resolution: {integrity: sha512-QGNpdml0YWkvYXBwLXNka0AwLjk2LjA==}
+    engines: {node: '>=18'}
+
+  '@civitai/blocks-react@0.88.0':
+    resolution: {integrity: sha512-QGNpdml0YWkvYmxvY2tzLXJlYWN0QDAuODguMA==}
+    engines: {node: '>=18'}
+
+  '@civitai/cli@1.40.3':
+    resolution: {integrity: sha512-QGNpdml0YWkvY2xpQDEuNDAuMw==}
+    engines: {node: '>=18'}
+
+  '@civitai/sdk@0.34.0':
+    resolution: {integrity: sha512-QGNpdml0YWkvc2RrQDAuMzQuMA==}
+    engines: {node: '>=18'}
+
+  'eslint@9.10.0':
+    resolution: {integrity: sha512-ZXNsaW50QDkuMTAuMA==}
+    engines: {node: '>=18'}
+
+  'react@19.0.0':
+    resolution: {integrity: sha512-cmVhY3RAMTkuMC4w==}
+    engines: {node: '>=18'}
+
+  'vite@6.0.5':
+    resolution: {integrity: sha512-dml0ZUA2LjAuNQ==}
+    engines: {node: '>=18'}
+
+  'vitest@3.0.4':
+    resolution: {integrity: sha512-dml0ZXN0QDMuMC40==}
+    engines: {node: '>=18'}
+
+snapshots:
+
+  '@civitai/app-sdk@0.96.0(react@19.0.0)':
+    dependencies:
+      react: 19.0.0
+
+  '@civitai/blocks-react@0.88.0(react@19.0.0)(vite@6.0.5)':
+    dependencies:
+      react: 19.0.0
+      vite: 6.0.5
+
+  '@civitai/cli@1.40.3': {}
+
+  '@civitai/sdk@0.34.0': {}
+
+  eslint@9.10.0: {}
+
+  react@19.0.0: {}
+
+  vite@6.0.5: {}
+
+  vitest@3.0.4(vite@6.0.5):
+    dependencies:
+      vite: 6.0.5
