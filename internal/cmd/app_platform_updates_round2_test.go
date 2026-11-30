@@ -594,8 +594,10 @@ func TestPlatformUpdateDubiousOwnershipCheckoutIsNotOutsideGit(t *testing.T) {
 		"if you trust it, run `git config --global --add safe.directory "+dev+"`")
 }
 
-// 🔴 A `.git` FILE pointing at a missing gitdir: git says "not a git
-// repository", but a .git exists — a broken checkout, not a plain directory.
+// 🔴 A `.git` FILE pointing at a missing gitdir: a broken checkout, not a plain
+// directory. git's wording varies by version (2.55: "fatal: not a git
+// repository", which only the .git walk catches; 2.56: "fatal: gitfile does not
+// point to a valid repository"), so pin git's fatal line, not its text.
 func TestPlatformUpdateBrokenGitFileIsNotOutsideGit(t *testing.T) {
 	e := newPUEnv(t, puStaticSeed(t))
 	puStaticUpdate(t, e)
@@ -603,7 +605,7 @@ func TestPlatformUpdateBrokenGitFileIsNotOutsideGit(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: "+filepath.Join(t.TempDir(), "gone")+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	puRefusedRepo(t, e, dir, "fatal: not a git repository", "repair the repository until `git status` works there")
+	puRefusedRepo(t, e, dir, "fatal: ", "repair the repository until `git status` works there")
 }
 
 // A bare repository has no .git and git does not say "not a git repository":
