@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/civitai/cli/internal/appapi"
+	"github.com/civitai/cli/internal/manifest"
 	"github.com/civitai/cli/internal/validate"
 	"github.com/civitai/cli/pkg/civitai"
 )
@@ -126,6 +127,101 @@ func checkSDKFloor(ctx context.Context, read sdkFloorReader, warn io.Writer, dir
 			"Upgrade, commit the updated %s, and submit again:\n  %s\n"+
 			"Or pass %s to submit anyway; the moderator who reviews it is shown the versions and the override",
 		lockfile, list.String(), lockfile, upgrade, AllowOutdatedSDKFlag))
+}
+
+// THE STORAGE SDK FLOOR: a HARD refusal, and --allow-outdated-sdk does not
+// waive it.
+//
+// civitai.com's App Storage document replies stopped carrying the legacy
+// `counters`, `marks` and `viewer` fields (civitai/civitai#11001), and
+// @civitai/sdk 0.14 through 0.32 refuses every document without them. So the
+// server refuses, at submit AND at approve, an app whose manifest declares
+// `storage` and whose lockfile installs @civitai/sdk below 0.33.0, whatever
+// `sdkFloorOverride` says (civitai src/server/services/blocks/
+// storage-sdk-floor.ts, assertStorageSdkFloor). This is the same predicate,
+// run locally so the author is told before anything is packaged or uploaded.
+// It runs ONCE per submit, after pending staff platform updates are merged
+// (step 2f in app_submit.go), on the tree that is packaged: such an update can
+// be the very upgrade this check asks for.
+//
+// 🔴 IT MIRRORS THE SERVER, IT DOES NOT TIGHTEN IT. There is no override, so a
+// case the server would let through must pass here too:
+//   - "declares storage" is the manifest having a `storage` KEY at all (null or
+//     a malformed value included), as the server's parseManifestStorage
+//     `declared` reads it;
+//   - the installed version is validate.LockedVersion's, from the lockfile the
+//     build installs from (the server's lockedSdkVersions makes the same
+//     choice);
+//   - a version that cannot be read (no lockfile, no entry, unparseable) or that
+//     node-semver would not judge (validate.StrictVersionBelow) PASSES.
+//
+// 🔴 ITS OWN MINIMUM, NOT THE PUBLISHED PLATFORM FLOOR. The server keeps
+// STORAGE_SDK_MINIMUM apart from the floor GET /api/v1/blocks/sdk-floor
+// publishes, because that one moves with every SDK minor and raising it must
+// not start refusing storage apps whose parser is fine. It is a constant here
+// for the same reason, and because it needs no network read: a server that
+// publishes no platform floor still refuses this case.
+//
+// If this check is skipped (an older CLI, --package-only then an upload by
+// another route) the server's 400 still names the problem; the CLI prints its
+// message as sent.
+
+// StorageSDKMinimum is the server's STORAGE_SDK_MINIMUM.
+const StorageSDKMinimum = "0.33.0"
+
+// civitaiSDKPackage is the package the storage floor judges (the server's
+// CIVITAI_SDK).
+const civitaiSDKPackage = "@civitai/sdk"
+
+// checkStorageSDKFloor refuses, tagged ErrOutdatedSDK, when the manifest in dir
+// declares storage and its lockfile installs @civitai/sdk below
+// StorageSDKMinimum. Every other case — no storage, a version it cannot read or
+// judge, one at or above the minimum — returns nil and prints nothing.
+func checkStorageSDKFloor(dir, buildCommand string) error {
+	if !manifestDeclaresStorage(dir) {
+		return nil
+	}
+	installed, ok := validate.LockedVersion(dir, buildCommand, civitaiSDKPackage)
+	if !ok {
+		return nil
+	}
+	below, ok := validate.StrictVersionBelow(installed, StorageSDKMinimum)
+	if !ok || !below {
+		return nil
+	}
+	lockfile, addCmd := validate.LockfileFor(buildCommand)
+	// The server's storageSdkRefusalMessage, adapted: the CLI names the commit
+	// step and puts the command on its own line, as the platform-floor refusal
+	// above does. A pending staff platform update is named FIRST: it is how
+	// Civitai ships this upgrade to an app, and applying it is the whole fix.
+	return civitai.Tag(ErrOutdatedSDK, fmt.Errorf(
+		"refusing to submit — this app declares storage and its %s installs %s %s.\n"+
+			"If a platform update from Civitai staff is pending, apply it with `civitai app platform-updates`, commit, and submit again.\n"+
+			"Otherwise upgrade to %s %s or later, commit the updated %s, and submit again:\n  %s %s@latest\n"+
+			"App Storage document replies no longer carry the legacy counters, marks and viewer fields, "+
+			"and %s older than %s refuses every document without them. "+
+			"%s does not apply to apps that declare storage",
+		lockfile, civitaiSDKPackage, installed,
+		civitaiSDKPackage, StorageSDKMinimum, lockfile, addCmd, civitaiSDKPackage,
+		civitaiSDKPackage, StorageSDKMinimum,
+		AllowOutdatedSDKFlag))
+}
+
+// manifestDeclaresStorage is the server's `declaresStorage`: the manifest file
+// is a JSON object with a `storage` key, whatever its value (JSON null and a
+// malformed declaration included — the server counts both as declared). An
+// unreadable or non-object manifest declares nothing.
+func manifestDeclaresStorage(dir string) bool {
+	body, err := os.ReadFile(manifest.Path(dir))
+	if err != nil {
+		return false
+	}
+	var top map[string]json.RawMessage
+	if json.Unmarshal(body, &top) != nil || top == nil {
+		return false
+	}
+	_, ok := top["storage"]
+	return ok
 }
 
 // declaredDependencies is the set of packages package.json names in

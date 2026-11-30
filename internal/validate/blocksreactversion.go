@@ -40,6 +40,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -150,24 +151,60 @@ func VersionBelow(installed, minimum string) (below, ok bool) {
 // (lockfileVersion 2 and 3), falling back to the v1 `dependencies[<name>]`.
 // Only the ROOT install is read — a copy nested under another package is not
 // the one the app imports.
+//
+// 🔴 THE FALLBACK IS THE SERVER'S `??`, NOT "EMPTY → TRY THE NEXT". civitai's
+// npmLockfile (src/server/services/blocks/sdk-floor.ts) reads
+// `packages[…]?.version ?? dependencies[…]?.version`, so it falls back only when
+// the v2/v3 entry or its version is ABSENT or null. A present `"version": ""`
+// (or a non-string) stops there and resolves nothing; reading on to the v1
+// entry would find a version the server never reads, and the storage SDK floor
+// refuses on it with no override.
 func npmLockedVersion(body []byte, name string) (string, bool) {
-	type entry struct {
-		Version string `json:"version"`
-	}
-	var lock struct {
-		Packages     map[string]entry `json:"packages"`
-		Dependencies map[string]entry `json:"dependencies"`
-	}
+	var lock json.RawMessage
 	if err := json.Unmarshal(body, &lock); err != nil {
 		return "", false
 	}
-	if e, ok := lock.Packages["node_modules/"+name]; ok && e.Version != "" {
-		return e.Version, true
+	v, ok := jsonMember(jsonMember2(lock, "packages", "node_modules/"+name), "version")
+	if !ok {
+		v, ok = jsonMember(jsonMember2(lock, "dependencies", name), "version")
 	}
-	if e, ok := lock.Dependencies[name]; ok && e.Version != "" {
-		return e.Version, true
+	if !ok {
+		return "", false
 	}
-	return "", false
+	var s string
+	if json.Unmarshal(v, &s) != nil || s == "" {
+		return "", false
+	}
+	return s, true
+}
+
+// jsonMember is JavaScript's `raw?.[key]` over JSON, as the nullish test sees
+// it: the member's value when raw is an object that has key and the value is
+// not null; otherwise (raw absent, not an object, no such key, or null) false.
+// A duplicated key keeps its LAST value, as JSON.parse does.
+func jsonMember(raw json.RawMessage, key string) (json.RawMessage, bool) {
+	if len(raw) == 0 {
+		return nil, false
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(raw, &obj) != nil || obj == nil {
+		return nil, false
+	}
+	v, ok := obj[key]
+	if !ok || string(bytes.TrimSpace(v)) == "null" {
+		return nil, false
+	}
+	return v, true
+}
+
+// jsonMember2 is `raw?.[a]?.[b]`; nil when either step is nullish.
+func jsonMember2(raw json.RawMessage, a, b string) json.RawMessage {
+	first, ok := jsonMember(raw, a)
+	if !ok {
+		return nil
+	}
+	second, _ := jsonMember(first, b)
+	return second
 }
 
 // pnpmLockedVersion reads pnpm-lock.yaml's LAST YAML document (the project
@@ -237,9 +274,11 @@ func pnpmLockedVersion(body []byte, name string) (string, bool) {
 			if i := strings.IndexAny(v, "(_"); i >= 0 {
 				v = v[:i]
 			}
-			if v != "" {
-				return v, true
-			}
+			// The FIRST set that names the package answers, version or not, as
+			// the server's pnpmLockfile returns pnpmResolvedVersion of the first
+			// entry it finds: an entry with no version does not read on to
+			// devDependencies or the top level.
+			return v, v != ""
 		}
 	}
 	return "", false
@@ -261,7 +300,8 @@ func yarnLockedVersion(body []byte, name string) (string, bool) {
 			inEntry = false
 			header := strings.TrimSuffix(line, ":")
 			for _, spec := range strings.Split(header, ",") {
-				spec = strings.Trim(strings.TrimSpace(spec), `"`)
+				// ONE quote off each end, as the server's `replace(/^"|"$/g, '')`.
+				spec = trimOneQuote(strings.TrimSpace(spec))
 				if strings.HasPrefix(spec, name+"@") {
 					inEntry = true
 				}
@@ -277,7 +317,7 @@ func yarnLockedVersion(body []byte, name string) (string, bool) {
 		}
 		v := strings.TrimSpace(strings.TrimPrefix(t, "version"))
 		v = strings.TrimSpace(strings.TrimPrefix(v, ":"))
-		v = strings.Trim(v, `"`)
+		v = trimOneQuote(v)
 		if v != "" {
 			found[v] = true
 		}
@@ -289,6 +329,86 @@ func yarnLockedVersion(body []byte, name string) (string, bool) {
 		return v, true
 	}
 	return "", false
+}
+
+// trimOneQuote drops at most one `"` from each end of s.
+func trimOneQuote(s string) string {
+	return strings.TrimSuffix(strings.TrimPrefix(s, `"`), `"`)
+}
+
+// nodeSemverFull is node-semver's strict FULL grammar (semver 7.7, the
+// `internal/re.js` tokens NUMERICIDENTIFIER, NONNUMERICIDENTIFIER, PRERELEASE,
+// BUILD, FULLPLAIN): an optional `v`, MAJOR.MINOR.PATCH with no leading zero,
+// pre-release identifiers with no leading zero on a numeric one, and build
+// metadata.
+var nodeSemverFull = regexp.MustCompile(
+	`^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)` +
+		`(?:-((?:\d*[a-zA-Z-][a-zA-Z0-9-]*|0|[1-9]\d*)(?:\.(?:\d*[a-zA-Z-][a-zA-Z0-9-]*|0|[1-9]\d*))*))?` +
+		`(?:\+([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*))?$`)
+
+// nodeSemverMaxLength and nodeSemverMaxSafeInteger are node-semver's
+// MAX_LENGTH and Number.MAX_SAFE_INTEGER.
+const (
+	nodeSemverMaxLength      = 256
+	nodeSemverMaxSafeInteger = 1<<53 - 1
+)
+
+// StrictVersionBelow is VersionBelow for a check that REFUSES with no
+// override (the storage SDK floor): ok is false unless BOTH versions pass
+// node-semver's strict `semver.valid`, which is how the server decides a
+// lockfile version can be judged at all (`!semver.valid(installed)` → not
+// refused). parseSemver alone is looser — it takes `01.2.3`, `1.2.3-01` and
+// `1.2.3-a_b`, which the server does not judge — and stays as it is for the
+// advisory checks, whose refusal has an override.
+func StrictVersionBelow(installed, minimum string) (below, ok bool) {
+	if !nodeSemverValid(installed) || !nodeSemverValid(minimum) {
+		return false, false
+	}
+	return VersionBelow(strings.TrimFunc(installed, isJSWhitespace), strings.TrimFunc(minimum, isJSWhitespace))
+}
+
+// nodeSemverValid is node-semver's `semver.valid(s) !== null` in its default
+// (strict) mode: s, after String.prototype.trim, is one FULL version, at most
+// MAX_LENGTH long before the trim, with no main component past
+// Number.MAX_SAFE_INTEGER.
+func nodeSemverValid(s string) bool {
+	if utf16Len(s) > nodeSemverMaxLength {
+		return false
+	}
+	m := nodeSemverFull.FindStringSubmatch(strings.TrimFunc(s, isJSWhitespace))
+	if m == nil {
+		return false
+	}
+	for _, part := range m[1:4] {
+		n, err := strconv.ParseUint(part, 10, 64)
+		if err != nil || n > nodeSemverMaxSafeInteger {
+			return false
+		}
+	}
+	return true
+}
+
+// utf16Len is a JavaScript string's `length` for s.
+func utf16Len(s string) int {
+	n := 0
+	for _, r := range s {
+		n++
+		if r > 0xFFFF {
+			n++
+		}
+	}
+	return n
+}
+
+// isJSWhitespace is the set String.prototype.trim removes: WhiteSpace and
+// LineTerminator in ECMA-262 (Zs, TAB, VT, FF, ZWNBSP, LF, CR, LS, PS).
+func isJSWhitespace(r rune) bool {
+	switch r {
+	case '\t', '\n', '\v', '\f', '\r', ' ', '\u00a0', '\u1680', '\u2028', '\u2029',
+		'\u202f', '\u205f', '\u3000', '\ufeff':
+		return true
+	}
+	return r >= '\u2000' && r <= '\u200a'
 }
 
 // semver is the subset of SemVer 2.0 precedence this gate needs.

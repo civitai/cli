@@ -384,6 +384,10 @@ Outdated-SDK guard:
   submit anyway: the override and the versions are recorded with the
   submission and shown to the moderator who reviews it. A server that
   publishes no minimum gets a one-line note and no refusal.
+  An app whose manifest declares storage is refused while its lockfile
+  installs @civitai/sdk below 0.33.0, and --allow-outdated-sdk does NOT apply:
+  the server refuses it at submit and at approve whatever the flag says. An
+  installed version that cannot be read is not refused.
 
 Listing-completeness gate:
   A submit that would really upload also checks the app's STORE LISTING and
@@ -724,6 +728,19 @@ Defaults to the current directory.`,
 						return err
 					}
 				}
+
+				// 2f. STORAGE SDK FLOOR, hard: a storage app on @civitai/sdk below
+				// 0.33 is refused whatever --allow-outdated-sdk says, because the
+				// server refuses it at submit and at approve with no override.
+				//
+				// 🔴 ONCE, AFTER 2e, ON THE TREE THAT IS PACKAGED — merged or not.
+				// Judged before 2e it refused the app whose pending staff update
+				// IS the upgrade (0.32 → 0.33), so the fix was never merged; judged
+				// only inside afterPlatformUpdateMerge it missed the no-merge case.
+				// See app_submit_sdk_floor_guard.go.
+				if err := checkStorageSDKFloor(dir, m.BuildCommand); err != nil {
+					return err
+				}
 			}
 
 			// 3. Package the canonical source tree.
@@ -851,7 +868,7 @@ Defaults to the current directory.`,
 	cmd.Flags().BoolVar(&allowIncompleteListing, "allow-incomplete-listing", false,
 		"submit even when the app's store listing is missing media or copy (--yes does NOT waive that gate)")
 	cmd.Flags().BoolVar(&allowOutdatedSDK, "allow-outdated-sdk", false,
-		"submit even when the lockfile installs @civitai/sdk or @civitai/blocks-react below the platform minimum (the override is shown to the moderator)")
+		"submit even when the lockfile installs @civitai/sdk or @civitai/blocks-react below the platform minimum (the override is shown to the moderator); does not apply to apps that declare storage, which need @civitai/sdk "+StorageSDKMinimum+" or later")
 	cmd.Flags().BoolVar(&allowUnmergedPlatformUpdate, "allow-unmerged-platform-update", false,
 		"submit without merging pending platform updates from Civitai staff (the bundle will not contain them; the override is recorded for the moderator)")
 	return cmd
