@@ -605,16 +605,6 @@ Defaults to the current directory.`,
 				if err != nil {
 					return err
 				}
-				// 2a-storage. STORAGE SDK FLOOR, local and hard: a storage app
-				// on @civitai/sdk below 0.33 is refused here, before the prompt
-				// and whatever --allow-outdated-sdk says, because the server
-				// refuses it at submit and at approve with no override. It reads
-				// only local files, so it runs with the dirty-tree guard rather
-				// than after confirmSubmit with the network gates. See
-				// app_submit_sdk_floor_guard.go.
-				if err := checkStorageSDKFloor(dir, m.BuildCommand); err != nil {
-					return err
-				}
 				// 2a'. GITHUB ACTIONS OIDC TOKEN, when the environment carries one
 				// (the civitai/app-submit-action Action sets it on a tag push). The
 				// server verifies it and records the run's repository, tag and
@@ -737,6 +727,19 @@ Defaults to the current directory.`,
 					if m, prov, err = afterPlatformUpdateMerge(ctx, cmd, client, dir, m, prov, skipValidate, allowDirty, allowDowngrade, allowOutdatedSDK); err != nil {
 						return err
 					}
+				}
+
+				// 2f. STORAGE SDK FLOOR, hard: a storage app on @civitai/sdk below
+				// 0.33 is refused whatever --allow-outdated-sdk says, because the
+				// server refuses it at submit and at approve with no override.
+				//
+				// 🔴 ONCE, AFTER 2e, ON THE TREE THAT IS PACKAGED — merged or not.
+				// Judged before 2e it refused the app whose pending staff update
+				// IS the upgrade (0.32 → 0.33), so the fix was never merged; judged
+				// only inside afterPlatformUpdateMerge it missed the no-merge case.
+				// See app_submit_sdk_floor_guard.go.
+				if err := checkStorageSDKFloor(dir, m.BuildCommand); err != nil {
+					return err
 				}
 			}
 
@@ -902,11 +905,6 @@ func afterPlatformUpdateMerge(ctx context.Context, cmd *cobra.Command, client *a
 		if err := checkVersionNotRegression(ctx, client.ListSubmissions, errw, m2.BlockID, m2.Version, allowDowngrade); err != nil {
 			return nil, prov, err
 		}
-	}
-	// The merge can add `storage` to the manifest or move the lockfile, so the
-	// storage SDK floor is judged again on the merged tree.
-	if err := checkStorageSDKFloor(dir, m2.BuildCommand); err != nil {
-		return nil, prov, err
 	}
 	outdated, err := checkSDKFloor(ctx, client.GetSDKFloor, errw, dir, m2.BuildCommand, allowOutdatedSDK)
 	if err != nil {

@@ -72,7 +72,8 @@ func TestStorageSDKFloorRefusesWithTheServersReason(t *testing.T) {
 		t.Fatalf("a storage app on @civitai/sdk 0.32.4 must be refused with ErrOutdatedSDK, got %#v", err)
 	}
 	want := "refusing to submit — this app declares storage and its package-lock.json installs @civitai/sdk 0.32.4.\n" +
-		"Upgrade to @civitai/sdk 0.33.0 or later, commit the updated package-lock.json, and submit again:\n" +
+		"If a platform update from Civitai staff is pending, apply it with `civitai app platform-updates`, commit, and submit again.\n" +
+		"Otherwise upgrade to @civitai/sdk 0.33.0 or later, commit the updated package-lock.json, and submit again:\n" +
 		"  npm install @civitai/sdk@latest\n" +
 		"App Storage document replies no longer carry the legacy counters, marks and viewer fields, " +
 		"and @civitai/sdk older than 0.33.0 refuses every document without them. " +
@@ -253,31 +254,36 @@ func storageFloorServer(t *testing.T) (*httptest.Server, *[]byte, *atomic.Int32)
 	return srv, body, &hits
 }
 
-// TestAppSubmitRefusesAStorageAppOnAnOldSDKEvenWithTheOverride: the refusal
-// holds under --allow-outdated-sdk, comes before packaging, and the server is
-// never asked anything.
+// TestAppSubmitRefusesAStorageAppOnAnOldSDKEvenWithTheOverride: under
+// --allow-outdated-sdk (which waives the platform floor) the storage floor
+// still refuses, before packaging and before anything is uploaded. Without the
+// flag the platform floor (0.33.0 published here) refuses first; either way
+// nothing is sent.
 func TestAppSubmitRefusesAStorageAppOnAnOldSDKEvenWithTheOverride(t *testing.T) {
-	for _, args := range [][]string{
-		{"--yes", "--skip-validate"},
-		{"--yes", "--skip-validate", "--allow-outdated-sdk"},
+	for _, tc := range []struct {
+		args        []string
+		storageText bool
+	}{
+		{[]string{"--yes", "--skip-validate"}, false},
+		{[]string{"--yes", "--skip-validate", "--allow-outdated-sdk"}, true},
 	} {
 		withStdinTTY(t, false)
 		dir := storageApp(t, notesStorage, "0.32.4")
-		srv, body, hits := storageFloorServer(t)
+		srv, body, _ := storageFloorServer(t)
 		withGuardEnv(t, srv)
 
-		stdout, _, err := run(t, append([]string{"app", "submit", dir}, args...)...)
-		if !errors.Is(err, ErrOutdatedSDK) || !strings.Contains(err.Error(), "this app declares storage") {
-			t.Fatalf("%v: must refuse with the storage SDK floor, got %v\nstdout:\n%s", args, err, stdout)
+		stdout, _, err := run(t, append([]string{"app", "submit", dir}, tc.args...)...)
+		if !errors.Is(err, ErrOutdatedSDK) {
+			t.Fatalf("%v: must refuse with ErrOutdatedSDK, got %v\nstdout:\n%s", tc.args, err, stdout)
+		}
+		if got := strings.Contains(err.Error(), "this app declares storage"); got != tc.storageText {
+			t.Errorf("%v: storage refusal = %v, want %v: %v", tc.args, got, tc.storageText, err)
 		}
 		if *body != nil {
-			t.Errorf("%v: the submit route was hit — the refusal must come before any upload", args)
-		}
-		if n := hits.Load(); n != 0 {
-			t.Errorf("%v: %d request(s) reached the server; the local check needs none", args, n)
+			t.Errorf("%v: the submit route was hit — the refusal must come before any upload", tc.args)
 		}
 		if strings.Contains(stdout, "Packaged ") {
-			t.Errorf("%v: the refusal must come before packaging, got stdout:\n%s", args, stdout)
+			t.Errorf("%v: the refusal must come before packaging, got stdout:\n%s", tc.args, stdout)
 		}
 	}
 }
@@ -409,5 +415,49 @@ func TestSubmitJudgesTheStorageFloorAgainAfterAPlatformUpdateMerge(t *testing.T)
 	}
 	if e.fake.submitBody != nil {
 		t.Error("the submit route was hit — the post-merge refusal must come before any upload")
+	}
+}
+
+// TestSubmitMergesAStaffUpdateThatIsTheStorageUpgrade is the reverse of the
+// test above: the app is on 0.32.6 and the pending staff update moves it to
+// 0.33.0. The floor must be judged on the MERGED tree, so the update is merged
+// and the submit goes through; judged before the merge it was refused and the
+// fix never landed.
+func TestSubmitMergesAStaffUpdateThatIsTheStorageUpgrade(t *testing.T) {
+	lock := func(v string) string {
+		return `{"lockfileVersion":3,"packages":{"":{"dependencies":{"@civitai/sdk":"^0.32.0"}},"node_modules/@civitai/sdk":{"version":"` + v + `"}}}`
+	}
+	manifestDir := t.TempDir()
+	storageManifest(t, manifestDir, notesStorage)
+	m, err := os.ReadFile(filepath.Join(manifestDir, "block.manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifestJSON := strings.Replace(string(m), `"blockId": "`+guardSlug+`"`, `"blockId": "`+gitSlug+`"`, 1)
+	for _, args := range [][]string{
+		{"--yes", "--skip-validate"},
+		{"--yes", "--skip-validate", "--allow-outdated-sdk"},
+	} {
+		e := newPUEnv(t, map[string]string{
+			"block.manifest.json": manifestJSON,
+			"package.json":        `{"name":"app","dependencies":{"@civitai/sdk":"^0.32.0"}}`,
+			"package-lock.json":   lock("0.32.6"),
+			"index.html":          "<html></html>",
+		})
+		sha := e.staffCommit(t, "main", puBranch, "Platform update", map[string]string{"package-lock.json": lock("0.33.0")})
+		e.fake.pending = []map[string]any{puUpdate(sha, false, map[string]any{"path": "package-lock.json", "operation": "update"})}
+		e.fake.verified[sha] = true
+		before := e.head(t)
+
+		_, errOut, err := run(t, append([]string{"app", "submit", e.dir}, args...)...)
+		merged := e.head(t) != before
+		submitted := e.fake.submitBody != nil
+		if err != nil || !merged || !submitted {
+			t.Fatalf("%v: the update IS the upgrade; want merged=true submitted=true err=nil, got merged=%v submitted=%v err=%v\n%s",
+				args, merged, submitted, err, errOut)
+		}
+		if got, ok := bundleFile(t, e.fake.submitBody, "package-lock.json"); !ok || !strings.Contains(got, `"version":"0.33.0"`) {
+			t.Errorf("%v: the bundle must carry the merged 0.33.0 lockfile, got %q", args, got)
+		}
 	}
 }

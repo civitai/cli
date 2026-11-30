@@ -140,6 +140,9 @@ func checkSDKFloor(ctx context.Context, read sdkFloorReader, warn io.Writer, dir
 // `sdkFloorOverride` says (civitai src/server/services/blocks/
 // storage-sdk-floor.ts, assertStorageSdkFloor). This is the same predicate,
 // run locally so the author is told before anything is packaged or uploaded.
+// It runs ONCE per submit, after pending staff platform updates are merged
+// (step 2f in app_submit.go), on the tree that is packaged: such an update can
+// be the very upgrade this check asks for.
 //
 // 🔴 IT MIRRORS THE SERVER, IT DOES NOT TIGHTEN IT. There is no override, so a
 // case the server would let through must pass here too:
@@ -189,10 +192,12 @@ func checkStorageSDKFloor(dir, buildCommand string) error {
 	lockfile, addCmd := validate.LockfileFor(buildCommand)
 	// The server's storageSdkRefusalMessage, adapted: the CLI names the commit
 	// step and puts the command on its own line, as the platform-floor refusal
-	// above does.
+	// above does. A pending staff platform update is named FIRST: it is how
+	// Civitai ships this upgrade to an app, and applying it is the whole fix.
 	return civitai.Tag(ErrOutdatedSDK, fmt.Errorf(
 		"refusing to submit — this app declares storage and its %s installs %s %s.\n"+
-			"Upgrade to %s %s or later, commit the updated %s, and submit again:\n  %s %s@latest\n"+
+			"If a platform update from Civitai staff is pending, apply it with `civitai app platform-updates`, commit, and submit again.\n"+
+			"Otherwise upgrade to %s %s or later, commit the updated %s, and submit again:\n  %s %s@latest\n"+
 			"App Storage document replies no longer carry the legacy counters, marks and viewer fields, "+
 			"and %s older than %s refuses every document without them. "+
 			"%s does not apply to apps that declare storage",
