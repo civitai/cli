@@ -46,6 +46,7 @@ default to the page-elements template (web components, no UI framework).
 	cmd.AddCommand(newAppDevTokenCmd())
 	cmd.AddCommand(newAppDevTunnelCmd())
 	cmd.AddCommand(newAppPullCmd())
+	cmd.AddCommand(newAppPlatformUpdatesCmd())
 	cmd.AddCommand(newAppListingCmd())
 	cmd.AddCommand(newAppElementsCmd())
 	return cmd

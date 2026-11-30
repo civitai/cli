@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -156,11 +157,28 @@ func platformGitExitCode(err error) int {
 // platformUpdateRun is one pass of the flow over one checkout.
 type platformUpdateRun struct {
 	api       platformUpdateAPI
-	out       io.Writer
-	dir       string // the checkout (any directory inside it)
+	out       io.Writer // the merge report (prints its header before its first line)
+	raw       io.Writer // the same writer without the header: the one-line apply notice
+	dir       string    // the checkout (any directory inside it), or the app directory
 	slug      string
 	sourceURL string // civitai-apps-src/<slug>, as the server names it
 	helperCfg [][2]string
+
+	dirtyApp bool                  // the app directory has uncommitted tracked changes
+	toplevel string                // the checkout's root ("" outside a checkout)
+	scratch  string                // a scratch object store, outside a checkout
+	noReport bool                  // never resolve: the updates came from a submit refusal
+	report   *PlatformUpdateReport // filled in when non-nil
+}
+
+// puOpts are mergePlatformUpdatesWith's options.
+type puOpts struct {
+	// noReport: report no outcome to the server. Set for updates read from the
+	// server's platform_update_missing refusal rather than its listing: one of
+	// them may be `merged` already (by App Assistant, or another checkout), and
+	// a `conflicted` report would rewrite that.
+	noReport bool
+	report   *PlatformUpdateReport
 }
 
 // listPendingPlatformUpdates is the first step on its own, so `app submit` can
@@ -177,14 +195,27 @@ func listPendingPlatformUpdates(ctx context.Context, api platformUpdateAPI, slug
 // merge is really going to be attempted.
 type sourceURLFunc func(ctx context.Context) (string, error)
 
-// mergePlatformUpdates merges `updates` (oldest first, as listed) into the
-// checkout at dir and reports each outcome. It returns how many it merged — a
-// new merge commit each; one already in the history does not count. It
-// stops at the first update it cannot merge, with an error wrapping
+// mergePlatformUpdates applies `updates` (oldest first, as listed) to the app
+// at dir and reports each outcome. It returns how many it applied — a new merge
+// commit or a 3-way apply each; one already there does not count. It stops at
+// the first update it cannot apply, with an error wrapping
 // ErrUnmergedPlatformUpdate whose text says what to do; an update after that
 // one is not attempted, because the list is ordered and a later update may build
 // on the earlier one.
+//
+// HOW each update lands (app_platform_updates_apply.go has the 3-way half):
+//   - a clean checkout that shares history with the source repository: `git
+//     merge` of the recorded commit, reported `merged` (mergeOne);
+//   - a checkout with NO shared history (the developer's own repository, e.g.
+//     on GitHub), a checkout with uncommitted changes in the app, or a directory
+//     that is not a checkout at all: applied to the working tree with a 3-way
+//     merge per file, committed on its own when that touches nothing of the
+//     developer's, and announced in one line.
 func mergePlatformUpdates(ctx context.Context, api platformUpdateAPI, out io.Writer, dir, slug string, source sourceURLFunc, updates []appapi.PlatformUpdate) (int, error) {
+	return mergePlatformUpdatesWith(ctx, api, out, dir, slug, source, updates, puOpts{})
+}
+
+func mergePlatformUpdatesWith(ctx context.Context, api platformUpdateAPI, out io.Writer, dir, slug string, source sourceURLFunc, updates []appapi.PlatformUpdate, opts puOpts) (int, error) {
 	if len(updates) == 0 {
 		return 0, nil
 	}
@@ -194,45 +225,60 @@ func mergePlatformUpdates(ctx context.Context, api platformUpdateAPI, out io.Wri
 	if !helperAppRe.MatchString(slug) {
 		return 0, fmt.Errorf("%w: %q is not an app slug platform updates can be merged for", ErrUnmergedPlatformUpdate, slug)
 	}
-	fmt.Fprintf(out, "Civitai staff pushed %d platform update(s) to %s.\n", n, slug)
+	r := &platformUpdateRun{api: api, raw: out, dir: dir, slug: slug, noReport: opts.noReport, report: opts.report}
+	// The header is printed with the first line of a merge report, never before
+	// the one-line notice of a clean 3-way apply.
+	r.out = &puLazyHeader{w: out, header: fmt.Sprintf("Civitai staff pushed %d platform update(s) to %s.\n", n, slug)}
+	defer func() {
+		if r.scratch != "" {
+			os.RemoveAll(r.scratch)
+		}
+	}()
 
 	// Every update is checked for shape before anything is fetched: the sha,
-	// branch and id reach git's argv and a suggested command line.
+	// branch and id reach git's argv and a suggested command line. The branch
+	// may be empty (an update a submit refusal named): it is fetched by sha.
 	for _, u := range updates {
-		if !platformUpdateShaRe.MatchString(u.CommitSha) || !platformUpdateIDRe.MatchString(u.ID) || !platformUpdateBranchRe.MatchString(u.Branch) || strings.Contains(u.Branch, "..") {
+		badBranch := u.Branch != "" && (!platformUpdateBranchRe.MatchString(u.Branch) || strings.Contains(u.Branch, ".."))
+		if !platformUpdateShaRe.MatchString(u.CommitSha) || !platformUpdateIDRe.MatchString(u.ID) || badBranch {
 			return 0, fmt.Errorf("the server returned a platform update for %s that cannot be merged safely (id %q, branch %q, commit %q); nothing was merged",
 				slug, puText(u.ID), puText(u.Branch), puText(u.CommitSha))
 		}
 	}
 
-	if _, err := platformGit(dir, "rev-parse", "--show-toplevel"); err != nil {
-		return 0, fmt.Errorf("%w: %s is not a git checkout, so %d platform update(s) from Civitai staff cannot be merged into it — "+
-			"get a checkout with `civitai app pull --app %s` and work from there", ErrUnmergedPlatformUpdate, dir, n, slug)
+	isCheckout := false
+	if top, err := platformGit(dir, "rev-parse", "--show-toplevel"); err == nil {
+		isCheckout = true
+		r.toplevel = strings.TrimSpace(top)
+	} else if errors.Is(err, errGitUnavailable) {
+		return 0, fmt.Errorf("%w: git is not installed, so %d platform update(s) from Civitai staff cannot be applied to %s", ErrUnmergedPlatformUpdate, n, dir)
+	} else if !puOutsideGit(dir, top) {
+		// 🔴 A CHECKOUT GIT REFUSES IS NOT "OUTSIDE GIT". Dubious ownership (WSL
+		// /mnt/c, a Docker bind mount, a sudo clone), a `.git` file pointing at a
+		// missing gitdir, a bare repository: treated as a plain directory, the
+		// update would be written uncommitted and reported merged with no commit.
+		// Nothing is applied or reported; git's own error and the fix, in one line.
+		return 0, fmt.Errorf("%w: git cannot use the repository at %s (%s), so nothing was applied or reported — %s, then run the command again",
+			ErrUnmergedPlatformUpdate, dir, puGitFatal(top), puGitFix(top))
 	}
-	// 🔴 NEVER MERGE INTO UNCOMMITTED CHANGES TO THE APP. A merge that conflicts
-	// with them is refused by git, but one that does not would leave the owner's
-	// own unfinished work and the staff change tangled in one working tree, and
-	// the abort path below could not separate them. Untracked files are not
-	// counted: git refuses a merge that would overwrite one, and that refusal is
-	// reported.
-	//
-	// SCOPED TO THE APP DIRECTORY, exactly as `app submit`'s own dirty guard
-	// scopes (uncommittedAppPaths reuses its pathspec, prefix and packager
-	// rules): an app inside a monorepo is not blocked by a sibling package's
-	// unfinished work. A dirty file OUTSIDE the app that the merge would touch —
-	// or a staged change anywhere, since git wants the index to match HEAD — is
-	// still refused, by git itself, before it starts; mergeOne reports that
-	// refusal as uncommitted changes rather than as git's own text.
-	dirty, err := uncommittedAppPaths(dir)
-	if err != nil {
-		return 0, fmt.Errorf("%w: could not read the state of %s (%s); nothing was merged", ErrUnmergedPlatformUpdate, dir, puText(err.Error()))
-	}
-	if len(dirty) > 0 {
-		for _, u := range updates {
-			printPlatformUpdateSummary(out, u, false, false)
+	if isCheckout {
+		// 🔴 NEVER `git merge` INTO UNCOMMITTED CHANGES TO THE APP: the owner's
+		// unfinished work and the staff change would be tangled in one merge the
+		// abort path could not separate. Such a tree is not refused any more: the
+		// update is applied to the working tree beside the work, file by file
+		// (mergeOne → applyTree), and left uncommitted when it touches a file
+		// the owner is editing.
+		//
+		// SCOPED TO THE APP DIRECTORY, exactly as `app submit`'s own dirty guard
+		// scopes (uncommittedAppPaths reuses its pathspec, prefix and packager
+		// rules): a sibling package's unfinished work in a monorepo does not
+		// count. A dirty file OUTSIDE the app that a merge would touch is still
+		// refused, by git itself; mergeOne reports that refusal.
+		dirty, err := uncommittedAppPaths(dir)
+		if err != nil {
+			return 0, fmt.Errorf("%w: could not read the state of %s (%s); nothing was merged", ErrUnmergedPlatformUpdate, dir, puText(err.Error()))
 		}
-		return 0, fmt.Errorf("%w: %s has uncommitted changes, so %d platform update(s) from Civitai staff were not merged into it — "+
-			"commit or discard your changes, then run the command again", ErrUnmergedPlatformUpdate, dir, n)
+		r.dirtyApp = len(dirty) > 0
 	}
 	sourceURL, err := source(ctx)
 	if err != nil {
@@ -245,13 +291,19 @@ func mergePlatformUpdates(ctx context.Context, api platformUpdateAPI, out io.Wri
 			ErrUnmergedPlatformUpdate, slug)
 	}
 
-	r := &platformUpdateRun{api: api, out: out, dir: dir, slug: slug, sourceURL: sourceURL}
+	r.sourceURL = sourceURL
 	if r.helperCfg, err = credentialHelperConfig(sourceURL, slug); err != nil {
 		return 0, err
 	}
 	merged := 0
 	for _, u := range updates {
-		did, err := r.mergeOne(ctx, u)
+		var did bool
+		var err error
+		if isCheckout {
+			did, err = r.mergeOne(ctx, u)
+		} else {
+			did, err = r.applyOutsideCheckout(ctx, u)
+		}
 		if did {
 			merged++
 		}
@@ -260,6 +312,49 @@ func mergePlatformUpdates(ctx context.Context, api platformUpdateAPI, out io.Wri
 		}
 	}
 	return merged, nil
+}
+
+// puOutsideGit: rev-parse's failure means dir is in no repository — git said
+// "not a git repository" AND no `.git` (directory or file) exists in dir or any
+// parent. Anything else is a repository git would not use.
+func puOutsideGit(dir, gitOut string) bool {
+	if !strings.Contains(gitOut, "not a git repository") {
+		return false
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return false
+	}
+	for d := abs; ; d = filepath.Dir(d) {
+		if _, err := os.Lstat(filepath.Join(d, ".git")); err == nil || !errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+		if filepath.Dir(d) == d {
+			return true
+		}
+	}
+}
+
+// puSafeDirectoryRe is git's own suggested fix for dubious ownership.
+var puSafeDirectoryRe = regexp.MustCompile(`git config --global --add safe\.directory \S.*`)
+
+// puGitFatal is git's `fatal:` line, sanitised.
+func puGitFatal(out string) string {
+	for _, l := range strings.Split(out, "\n") {
+		if l = strings.TrimSpace(l); strings.HasPrefix(l, "fatal:") {
+			return puText(l)
+		}
+	}
+	return gitErrLine(out)
+}
+
+// puGitFix is what to do about it: git's own safe.directory command when it
+// printed one, otherwise to repair the repository until `git status` works.
+func puGitFix(out string) string {
+	if m := puSafeDirectoryRe.FindString(out); m != "" {
+		return "if you trust it, run `" + puText(strings.TrimSpace(m)) + "`"
+	}
+	return "repair the repository until `git status` works there (or move the app out of it)"
 }
 
 // uncommittedAppPaths is the TRACKED half of `app submit`'s dirty-tree verdict
@@ -301,15 +396,28 @@ func (r *platformUpdateRun) mergeOne(ctx context.Context, u appapi.PlatformUpdat
 	// 1. Fetch the branch, by URL. A failure is not final: the recorded commit
 	//    may still be reachable by sha (step 2).
 	fetchHead := ""
-	fetchOut, fetchErr := platformGit(r.dir, r.gitArgs("fetch", "--no-tags", "--", r.sourceURL, u.Branch)...)
-	if fetchErr == nil {
-		if h, err := platformGit(r.dir, "rev-parse", "--verify", "-q", "FETCH_HEAD"); err == nil {
-			fetchHead = strings.TrimSpace(h)
+	var fetchOut string
+	var fetchErr error
+	if u.Branch != "" {
+		fetchOut, fetchErr = platformGit(r.dir, r.gitArgs("fetch", "--no-tags", "--", r.sourceURL, u.Branch)...)
+		if fetchErr == nil {
+			if h, err := platformGit(r.dir, "rev-parse", "--verify", "-q", "FETCH_HEAD"); err == nil {
+				fetchHead = strings.TrimSpace(h)
+			}
 		}
 	}
-	// 2. The recorded commit must be here; fetch it by sha if it is not.
+	// 2. The recorded commit must be here; fetch it by sha if it is not. With no
+	//    branch to fetch, this is the only fetch, and its failure is the fetch's.
 	if !r.hasCommit(sha) {
-		_, _ = platformGit(r.dir, r.gitArgs("fetch", "--no-tags", "--", r.sourceURL, sha)...)
+		out, err := platformGit(r.dir, r.gitArgs("fetch", "--no-tags", "--", r.sourceURL, sha)...)
+		if u.Branch == "" {
+			fetchOut, fetchErr = out, err
+		}
+	}
+	// The update's base too, when it is not here, for a 3-way apply (best effort:
+	// the commit's parent stands in for it).
+	if r.hasCommit(sha) && platformUpdateShaRe.MatchString(u.BaseCommitSha) && u.BaseCommitSha != puZeroSha && !r.hasCommit(u.BaseCommitSha) {
+		_, _ = platformGit(r.dir, r.gitArgs("fetch", "--no-tags", "--", r.sourceURL, u.BaseCommitSha)...)
 	}
 	if !r.hasCommit(sha) && fetchErr != nil {
 		// 🔴 A FETCH THAT FAILED PROVES NOTHING ABOUT THE COMMIT. Network, auth
@@ -342,6 +450,12 @@ func (r *platformUpdateRun) mergeOne(ctx context.Context, u appapi.PlatformUpdat
 	_, symErr := platformGit(r.dir, "symbolic-ref", "-q", "HEAD")
 	detached := symErr != nil
 
+	// An UNBORN HEAD (a fresh `git init`, nothing committed) has no history to
+	// share or merge into: the 3-way apply, rooted at the app directory.
+	if _, err := platformGit(r.dir, "rev-parse", "--verify", "-q", "HEAD"); err != nil {
+		return r.applyTree(ctx, u, verified, r.dir, r.dir, true)
+	}
+
 	// Already in this history (merged by hand — the way out of a conflict — or
 	// merged by an earlier run whose report did not reach the server): report
 	// it merged with HEAD, merge nothing. HEAD is a commit that contains the
@@ -349,6 +463,9 @@ func (r *platformUpdateRun) mergeOne(ctx context.Context, u appapi.PlatformUpdat
 	if _, err := platformGit(r.dir, "merge-base", "--is-ancestor", sha, "HEAD"); err == nil {
 		fmt.Fprintf(r.out, "Platform update %s (commit %s) is already in %s.\n", u.ID, sha, r.dir)
 		printPlatformUpdateSummary(r.out, u, verified, true)
+		if r.report != nil {
+			r.report.AlreadyApplied = append(r.report.AlreadyApplied, u.ID)
+		}
 		if detached {
 			fmt.Fprintf(r.out, "  HEAD is detached, so Civitai was not told it merged; run the command again from a branch that contains it.\n")
 			return false, nil
@@ -364,18 +481,48 @@ func (r *platformUpdateRun) mergeOne(ctx context.Context, u appapi.PlatformUpdat
 	// repository's history; a checkout of the build repository (which `app
 	// pull` keeps syncing from it) or of any other unrelated history cannot
 	// merge it — git refuses unrelated histories, and forcing it would graft the
-	// whole source history in. That is not a conflict either, so nothing is
-	// reported: the update stays pending, and the owner is told how to get it.
-	// Exit 1 with no output is git's "none found"; any other failure (an unborn
-	// HEAD, say) falls through to the merge, which reports for itself.
+	// whole source history in. Exit 1 with no output is git's "none found" (an
+	// unborn HEAD is caught above).
+	//
+	// So such a checkout — the build repository, or the developer's own
+	// repository with its own history (an app whose source is on GitHub) — gets
+	// the update applied to its working tree, file by file, rooted at the APP
+	// directory: an update's paths are relative to the app, as its bundle is.
 	if mbOut, err := platformGit(r.dir, "merge-base", "HEAD", sha); err != nil && platformGitExitCode(err) == 1 && strings.TrimSpace(mbOut) == "" {
-		fmt.Fprintf(r.out, "Platform update %s (commit %s) is in the history of %s's source repository, which this checkout of %s does not share (git finds no common ancestor), so nothing was merged.\n",
-			u.ID, sha, r.slug, r.dir)
-		printPlatformUpdateSummary(r.out, u, verified, true)
-		fmt.Fprintf(r.out, "  This is a checkout of the build repository, or of another history. Merge the update in a clone of the source repository (`civitai app pull <new dir> --app %s`), or apply it here by its commit:\n", r.slug)
-		fmt.Fprintf(r.out, "  %s\n", r.cherryPickCommand(sha))
-		return false, fmt.Errorf("%w: platform update %s was not merged: this checkout shares no history with %s's source repository, where the update lives (instructions above)",
-			ErrUnmergedPlatformUpdate, u.ID, r.slug)
+		return r.applyTree(ctx, u, verified, r.dir, r.dir, true)
+	}
+
+	// Uncommitted work in the app: applied beside it, never merged into it.
+	// Shared history, so the update's paths are relative to the checkout root.
+	if r.dirtyApp {
+		return r.applyTree(ctx, u, verified, r.toplevel, r.dir, true)
+	}
+
+	// 🔴 ALREADY HELD, BY CONTENT: a hand merge (the way out of a conflict, made
+	// as an ordinary commit rather than a merge of the recorded sha) is not in the
+	// history, so `git merge` would conflict on it every run. The 3-way plan
+	// answers first, by the server's containment rule: held → merge nothing,
+	// report it merged with HEAD. A plan with no conflicts also decides what a
+	// `git merge` conflict below means: git's merge base and text rules (CRLF,
+	// say) can conflict where the update applies cleanly — then the 3-way apply.
+	planClean := false
+	if base, berr := puUpdateBase(r.dir, u); berr == nil {
+		if pfiles, ferr := puUpdateFiles(r.dir, base, sha); ferr == nil {
+			if w, c, ins, perr := puPlan(r.toplevel, r.dir, base, u, pfiles); perr == nil {
+				if len(w) == 0 && len(c) == 0 && len(ins) == 0 {
+					if r.report != nil {
+						r.report.AlreadyApplied = append(r.report.AlreadyApplied, u.ID)
+					}
+					held := make([]string, 0, len(pfiles))
+					for _, f := range pfiles {
+						held = append(held, f.Path)
+					}
+					r.reportHeld(ctx, u, r.toplevel, held)
+					return false, nil
+				}
+				planClean = len(c) == 0
+			}
+		}
 	}
 
 	if u.Status == appapi.PlatformUpdateStatusConflicted {
@@ -410,6 +557,11 @@ func (r *platformUpdateRun) mergeOne(ctx context.Context, u appapi.PlatformUpdat
 			return false, fmt.Errorf("%w: git could not complete the merge of platform update %s (commit %s) into %s (the merge was aborted): %s",
 				ErrUnmergedPlatformUpdate, u.ID, sha, r.dir, gitErrLine(mergeOut))
 		}
+		if planClean {
+			// git conflicts, the update's own 3-way apply does not (aborted above,
+			// so the tree is HEAD again).
+			return r.applyTree(ctx, u, verified, r.toplevel, r.dir, true)
+		}
 		r.resolve(ctx, u, appapi.PlatformUpdateConflicted, "") // not again for one already conflicted
 		fmt.Fprintf(r.out, "Platform update %s (commit %s) conflicts with your changes in %s, so nothing was merged (the merge was aborted).\n", u.ID, sha, r.dir)
 		printPlatformUpdateSummary(r.out, u, verified, true)
@@ -420,8 +572,29 @@ func (r *platformUpdateRun) mergeOne(ctx context.Context, u appapi.PlatformUpdat
 		fmt.Fprintf(r.out, "To merge it by hand, merge the recorded commit %s (not the branch):\n", sha)
 		fmt.Fprintf(r.out, "  %s\n", r.handMergeCommand(u.Branch, sha))
 		fmt.Fprintln(r.out, "then resolve the conflicts and commit. The next `civitai app pull` reports it merged.")
-		return false, fmt.Errorf("%w: platform update %s conflicts with your changes — merge %s by hand (instructions above)",
-			ErrUnmergedPlatformUpdate, u.ID, sha)
+		// The hunks, and the update's own change per file, as the 3-way apply
+		// reports them: the tree is clean (the merge was aborted), so it is HEAD.
+		c := PlatformUpdateConflict{ID: u.ID, Reason: puText(strings.TrimSpace(u.Reason)), By: puSender(u), CommitSha: sha,
+			Resolve: "Merge the recorded commit by hand: " + r.handMergeCommand(u.Branch, sha) + " — then resolve the conflicts and commit."}
+		if base, berr := puUpdateBase(r.dir, u); berr == nil {
+			if pfiles, ferr := puUpdateFiles(r.dir, base, sha); ferr == nil {
+				if _, cf, _, perr := puPlan(r.toplevel, r.dir, base, u, pfiles); perr == nil {
+					c.Files = cf
+					r.printConflictFiles(cf)
+				}
+			}
+		}
+		if len(c.Files) == 0 {
+			for _, f := range files {
+				c.Files = append(c.Files, PlatformUpdateConflictFile{Path: f, Kind: "content"})
+			}
+		}
+		if r.report != nil {
+			r.report.Conflicts = append(r.report.Conflicts, c)
+		}
+		return false, &PlatformUpdateConflictError{Conflict: c, msg: fmt.Sprintf(
+			"%s: platform update %s conflicts with your changes — merge %s by hand (instructions above)",
+			ErrUnmergedPlatformUpdate, u.ID, sha)}
 	}
 
 	head, err := platformGit(r.dir, "rev-parse", "HEAD")
@@ -431,6 +604,14 @@ func (r *platformUpdateRun) mergeOne(ctx context.Context, u appapi.PlatformUpdat
 	mergeSha := strings.TrimSpace(head)
 	if !detached {
 		r.resolve(ctx, u, appapi.PlatformUpdateMerged, mergeSha)
+	}
+	if r.report != nil {
+		var paths []string // [] in JSON: writePlatformUpdateReport
+		for _, p := range u.Paths {
+			paths = append(paths, puText(p.Path))
+		}
+		r.report.Applied = append(r.report.Applied, PlatformUpdateApplied{ID: u.ID, Reason: puText(strings.TrimSpace(u.Reason)),
+			By: puSender(u), Files: paths, Method: "merge", Commit: mergeSha})
 	}
 	fmt.Fprintf(r.out, "Merged platform update %s (commit %s) into %s.\n", u.ID, sha, r.dir)
 	printPlatformUpdateSummary(r.out, u, verified, true)
@@ -490,16 +671,11 @@ func (r *platformUpdateRun) gitCommandPrefix() string {
 // the shape regexes in mergePlatformUpdates, so they need no quoting; the
 // directory and the URL do.
 func (r *platformUpdateRun) handMergeCommand(branch, sha string) string {
+	if branch == "" {
+		branch = sha // an update a submit refusal named: fetched by sha
+	}
 	return r.gitCommandPrefix() + " fetch " + shellQuote(puText(r.sourceURL)) + " " + branch +
 		" && git -C " + shellQuote(r.dir) + " merge " + sha
-}
-
-// cherryPickCommand is the printed way to apply an update to a checkout that
-// shares no history with the source repository: fetch the recorded commit by
-// sha and cherry-pick it (one commit, so a cherry-pick is the whole change).
-func (r *platformUpdateRun) cherryPickCommand(sha string) string {
-	return r.gitCommandPrefix() + " fetch " + shellQuote(puText(r.sourceURL)) + " " + sha +
-		" && git -C " + shellQuote(r.dir) + " cherry-pick " + sha
 }
 
 // verify asks the server whether sha is a recorded update. Any failure is
@@ -517,10 +693,19 @@ func (r *platformUpdateRun) verify(ctx context.Context, sha string) bool {
 // conflicted: the server would no-op it, and the one place that decides this is
 // here, so no call site can re-report it.
 func (r *platformUpdateRun) resolve(ctx context.Context, u appapi.PlatformUpdate, outcome, mergeSha string) bool {
+	if r.noReport {
+		return false
+	}
 	if outcome == appapi.PlatformUpdateConflicted && u.Status == appapi.PlatformUpdateStatusConflicted {
 		return false
 	}
 	if err := r.api.ResolvePlatformUpdate(ctx, u.ID, outcome, mergeSha); err != nil {
+		if errors.Is(err, appapi.ErrPlatformUpdateMergedNeedsCommit) {
+			// An older server, before it took `merged` without a commit: quiet.
+			// Nothing is lost; the update stays listed and the next run, which
+			// finds it already applied, reports it again.
+			return true
+		}
 		fmt.Fprintf(r.out, "Could not report platform update %s as %s to Civitai: %s\n", u.ID, outcome, puText(err.Error()))
 	}
 	return true
@@ -653,15 +838,59 @@ func submitPlatformUpdates(ctx context.Context, api platformUpdateAPI, cloneInfo
 		}
 		return info.SourceHTTPURL, nil
 	}
-	merged, err := mergePlatformUpdates(ctx, api, warn, dir, slug, source, updates)
+	rep := &PlatformUpdateReport{}
+	merged, err := mergePlatformUpdatesWith(ctx, api, warn, dir, slug, source, updates, puOpts{report: rep})
 	if err != nil {
 		return merged, fmt.Errorf("%w\nsubmit refused: a bundle built from this directory would drop the platform update; "+
-			"merge it first, or pass %s to submit without it", err, allowUnmergedPlatformUpdateFlag)
+			"apply it first, or pass %s to submit without it", err, allowUnmergedPlatformUpdateFlag)
 	}
-	if merged > 0 {
-		fmt.Fprintf(warn, "Merged %d platform update(s) into this checkout; the bundle below includes them. Push the merge so your own repository keeps it.\n", merged)
+	// A git merge gets the summary line; a 3-way apply already said all of it
+	// in its one line.
+	gitMerges := 0
+	for _, a := range rep.Applied {
+		if a.Method == "merge" {
+			gitMerges++
+		}
+	}
+	if gitMerges > 0 {
+		fmt.Fprintf(warn, "Merged %d platform update(s) into this checkout; the bundle below includes them. Push the merge so your own repository keeps it.\n", gitMerges)
 	}
 	return merged, nil
+}
+
+// platformUpdatesFromRefusal turns the updates a platform_update_missing
+// refusal names into updates the flow can apply, or nil when any of them lacks
+// a commit to apply (a server that does not send them): then nothing is applied
+// and the refusal is explained as before.
+//
+// 🔴 THE SERVER'S CHECK IS THE ONE THAT DECIDES. `listPending` offers only
+// updates nobody has merged; the submit check refuses for every update no
+// approved version has SHIPPED — including one App Assistant or another checkout
+// already reported merged, and one staff submitted on the owner's behalf (an
+// on-behalf approval ships nothing). Those reach the developer only here.
+func platformUpdatesFromRefusal(missing *appapi.PlatformUpdateMissingError) []appapi.PlatformUpdate {
+	if missing == nil || len(missing.Updates) == 0 {
+		return nil
+	}
+	ups := make([]appapi.PlatformUpdate, 0, len(missing.Updates))
+	for _, m := range missing.Updates {
+		// An update the server could not read cannot be applied by anyone: the
+		// retry would only be refused again. The refusal is explained instead,
+		// with the server's note that staff can withdraw it.
+		if m.Unreadable || !platformUpdateShaRe.MatchString(m.CommitSha) || !platformUpdateIDRe.MatchString(m.ID) {
+			return nil
+		}
+		u := appapi.PlatformUpdate{ID: m.ID, CommitSha: m.CommitSha, BaseCommitSha: m.BaseCommitSha, Reason: m.Reason}
+		if m.By != "" {
+			by := m.By
+			u.By.Username = &by
+		}
+		for _, p := range m.Paths {
+			u.Paths = append(u.Paths, appapi.PlatformUpdatePath{Path: p, Operation: "update"})
+		}
+		ups = append(ups, u)
+	}
+	return ups
 }
 
 // platformUpdateMissingRefusal explains the server's platform_update_missing
@@ -683,6 +912,10 @@ func platformUpdateMissingRefusal(warn io.Writer, missing *appapi.PlatformUpdate
 			}
 			if reason := puText(strings.TrimSpace(u.Reason)); reason != "" {
 				line += ": " + reason
+			}
+			if u.Unreadable {
+				// The server's own note (platform-update-bundle-check.ts UNREADABLE_NOTE).
+				line += " [its files could not be read from the source repo; Civitai staff can withdraw it]"
 			}
 			fmt.Fprintln(warn, line)
 			if len(u.Paths) > 0 {

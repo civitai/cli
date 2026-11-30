@@ -771,7 +771,51 @@ Defaults to the current directory.`,
 			// 3a. Programmatic submit if we have a token (OAuth or personal key).
 			// The gate above already confirmed (or --yes bypassed) it.
 			if canUpload {
-				return doUpload(cmd, client, pkg.Zip, m, cfg.BaseURL(), prov)
+				// 2f. THE SERVER'S OWN PLATFORM-UPDATE CHECK. When it refuses the
+				// bundle for an update the listing above did not offer (one
+				// already reported merged elsewhere, or submitted on the owner's
+				// behalf, but shipped in no approved version) and names its
+				// commits, apply them the same way and submit ONCE more. Not under
+				// the override, which asks for the bundle as it is.
+				retry := func(missing *appapi.PlatformUpdateMissingError) (bool, error) {
+					ups := platformUpdatesFromRefusal(missing)
+					if allowUnmergedPlatformUpdate || len(ups) == 0 {
+						return false, nil
+					}
+					ctx := cmd.Context()
+					if ctx == nil {
+						ctx = context.Background()
+					}
+					source := func(ctx context.Context) (string, error) {
+						info, err := client.GetForgejoCloneInfo(ctx, m.BlockID)
+						if err != nil {
+							return "", err
+						}
+						return info.SourceHTTPURL, nil
+					}
+					merged, err := mergePlatformUpdatesWith(ctx, client, cmd.ErrOrStderr(), dir, m.BlockID, source, ups, puOpts{noReport: true})
+					if err != nil {
+						return true, fmt.Errorf("%w\nsubmit refused by the server: the bundle is missing a staff platform update, and it could not be applied (above); "+
+							"fix it and submit again, or pass %s to submit without it", err, allowUnmergedPlatformUpdateFlag)
+					}
+					if merged == 0 {
+						// The tree already holds them by this CLI's reading but not
+						// by the server's: explain the refusal as it is.
+						return false, nil
+					}
+					m2, prov2, err := afterPlatformUpdateMerge(ctx, cmd, client, dir, m, prov, skipValidate, allowDirty, allowDowngrade, allowOutdatedSDK)
+					if err != nil {
+						return true, err
+					}
+					pkg2, err := pkgzip.Build(dir)
+					if err != nil {
+						return true, err
+					}
+					fmt.Fprintf(out, "Packaged %d file(s) (%d bytes compressed, %d decompressed; %d bytes as the base64 JSON submit body)\n",
+						len(pkg2.Files), len(pkg2.Zip), pkg2.DecompressedBy, appapi.SubmitBodySize(len(pkg2.Zip), prov2))
+					return true, doUploadWith(cmd, client, pkg2.Zip, m2, cfg.BaseURL(), prov2, nil)
+				}
+				return doUploadWith(cmd, client, pkg.Zip, m, cfg.BaseURL(), prov, retry)
 			}
 
 			// 3b. Fallback: write the canonical .zip + print next steps.
@@ -910,6 +954,14 @@ func confirmSubmit(cmd *cobra.Command, m *manifest.Manifest, baseURL string, ass
 }
 
 func doUpload(cmd *cobra.Command, client appapi.Submitter, zipBytes []byte, m *manifest.Manifest, baseURL string, prov appapi.Provenance) error {
+	return doUploadWith(cmd, client, zipBytes, m, baseURL, prov, nil)
+}
+
+// platformUpdateRetry is offered the server's platform_update_missing refusal
+// first. handled reports that it dealt with it (err is then the whole result).
+type platformUpdateRetry func(missing *appapi.PlatformUpdateMissingError) (handled bool, err error)
+
+func doUploadWith(cmd *cobra.Command, client appapi.Submitter, zipBytes []byte, m *manifest.Manifest, baseURL string, prov appapi.Provenance, retry platformUpdateRetry) error {
 	out := cmd.OutOrStdout()
 	ctx := cmd.Context()
 	if ctx == nil {
@@ -927,6 +979,17 @@ func doUpload(cmd *cobra.Command, client appapi.Submitter, zipBytes []byte, m *m
 			return e
 		})
 	if err != nil {
+		// A refusal for a missing staff platform update the caller can apply
+		// goes to retry before anything is printed about the bundle: nothing is
+		// wrong with its size, and the retry submits a new one.
+		if retry != nil {
+			var missing *appapi.PlatformUpdateMissingError
+			if errors.As(err, &missing) {
+				if handled, rerr := retry(missing); handled {
+					return rerr
+				}
+			}
+		}
 		// 🔴 THE SERVER'S MESSAGE IS ALREADY VERBATIM, AND FOR #423 IT NAMES
 		// NOTHING. appapi.serverError prints the response body as it arrived, so
 		// there is no better message to extract from it: a bundle over the

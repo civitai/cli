@@ -75,10 +75,6 @@ func puHandMerge(e *puEnv, dir, sha string) string {
 	return puGitPrefix(e, dir) + " fetch " + shellQuote(e.g.sourceURL()) + " " + puBranch + " && git -C " + shellQuote(dir) + " merge " + sha
 }
 
-func puCherryPick(e *puEnv, dir, sha string) string {
-	return puGitPrefix(e, dir) + " fetch " + shellQuote(e.g.sourceURL()) + " " + sha + " && git -C " + shellQuote(dir) + " cherry-pick " + sha
-}
-
 // printedCommand returns the one output line that starts with "  git -C ".
 func printedCommand(t *testing.T, out string) string {
 	t.Helper()
@@ -129,11 +125,6 @@ func TestPlatformUpdatePrintedCommandsAreShellQuoted(t *testing.T) {
 		` fetch 'https://git.civitai.com/civitai-apps-src/my-block.git' platform-update/apu_x`+
 		` && git -C '/home/dev/my apps/it'\''s-mine' merge `+sha; got != want {
 		t.Fatalf("hand-merge command =\n%s\nwant\n%s", got, want)
-	}
-	if got, want := r.cherryPickCommand(sha), prefix+
-		` fetch 'https://git.civitai.com/civitai-apps-src/my-block.git' `+sha+
-		` && git -C '/home/dev/my apps/it'\''s-mine' cherry-pick `+sha; got != want {
-		t.Fatalf("cherry-pick command =\n%s\nwant\n%s", got, want)
 	}
 }
 
@@ -246,9 +237,11 @@ func newPUBuildCheckout(t *testing.T, fork bool) *puEnv {
 }
 
 // 🔴 Y2: a build-repo checkout that shares no history with the source
-// repository is not merged into and nothing is reported; the message says why
-// and prints a cherry-pick by sha — which works as printed.
-func TestPlatformUpdateUnrelatedHistoryIsNotMerged(t *testing.T) {
+// repository is not `git merge`d into (git would graft the whole source history
+// in): the update is applied to its working tree with a 3-way merge, committed
+// on its own, announced in one line, and NOT reported merged (the commit holding
+// it is not in the source repository's history).
+func TestPlatformUpdateUnrelatedHistoryIsAppliedNotMerged(t *testing.T) {
 	e := newPUBuildCheckout(t, false)
 	sha := e.staffCommit(t, "main", puBranch, "Platform update", map[string]string{"UPDATE.md": "from staff\n"})
 	e.fake.pending = []map[string]any{puUpdate(sha, false)}
@@ -256,36 +249,29 @@ func TestPlatformUpdateUnrelatedHistoryIsNotMerged(t *testing.T) {
 	before := e.head(t)
 
 	out, errOut, err := e.pull(t)
-	if !errors.Is(err, ErrUnmergedPlatformUpdate) {
-		t.Fatalf("want ErrUnmergedPlatformUpdate, got %v\n%s\n%s", err, out, errOut)
+	if err != nil {
+		t.Fatalf("pull: %v\n%s\n%s", err, out, errOut)
 	}
 	if !strings.Contains(errOut, "this checkout tracks the build repository") {
 		t.Fatalf("CONTROL: not the build-checkout path:\n%s", errOut)
 	}
-	wantErr := "unmerged platform update: platform update " + puID + " was not merged: this checkout shares no history with my-block's source repository, where the update lives (instructions above)"
-	if err.Error() != wantErr {
-		t.Fatalf("error =\n%s\nwant\n%s", err, wantErr)
+	head := e.head(t)
+	if parents := strings.Fields(mustGitOut(t, e.dir, "rev-list", "--parents", "-n", "1", "HEAD")); head == before || len(parents) != 2 || parents[1] != before {
+		t.Fatalf("want one ordinary commit on top of %s, got parents %v", before, parents)
 	}
-	want := "Platform update " + puID + " (commit " + sha + ") is in the history of my-block's source repository, which this checkout of my-block does not share (git finds no common ancestor), so nothing was merged.\n"
+	if b, err := os.ReadFile(filepath.Join(e.dir, "UPDATE.md")); err != nil || string(b) != "from staff\n" {
+		t.Fatalf("the update was not applied: %q %v", b, err)
+	}
+	want := "Applied Civitai platform update " + puID + " to UPDATE.md (" + puStaff + ": " + puReason +
+		") and committed it as " + head[:12] + "; push it so your repository keeps it.\n"
 	if !strings.Contains(out, want) {
 		t.Fatalf("want:\n%s\ngot:\n%s", want, out)
 	}
-	line := printedCommand(t, out)
-	if wantLine := puCherryPick(e, "my-block", sha); line != wantLine {
-		t.Fatalf("printed =\n%s\nwant\n%s", line, wantLine)
+	if got := e.fake.resolved(); len(got) != 1 || got[0] != (puResolve{puID, "merged", head}) {
+		t.Fatalf("resolve calls = %+v, want merged with the apply commit %s", got, head)
 	}
-	if got := e.fake.resolved(); len(got) != 0 {
-		t.Fatalf("resolve called for an unrelated history: %+v", got)
-	}
-	if head := e.head(t); head != before || hasMergeHead(t, e.dir) {
-		t.Fatalf("HEAD moved or a merge was left (HEAD %s, want %s)", head, before)
-	}
-
-	if o, err := puRunShell(t, e.cwd, line); err != nil {
-		t.Fatalf("the printed cherry-pick failed: %v\n%s", err, o)
-	}
-	if b, err := os.ReadFile(filepath.Join(e.dir, "UPDATE.md")); err != nil || string(b) != "from staff\n" {
-		t.Fatalf("the cherry-pick did not apply the update: %q %v", b, err)
+	if hasMergeHead(t, e.dir) {
+		t.Fatal("a merge was left in progress")
 	}
 }
 
@@ -313,9 +299,9 @@ func TestPlatformUpdateBuildCheckoutWithSharedHistoryMerges(t *testing.T) {
 	}
 }
 
-// Y2 on submit: unrelated history is unmerged, so the submit refuses naming
-// the override.
-func TestSubmitRefusesFromACheckoutWithUnrelatedHistory(t *testing.T) {
+// Y2 on submit: unrelated history no longer refuses; the update is applied
+// and counted, so the submit re-reads the tree.
+func TestSubmitAppliesToACheckoutWithUnrelatedHistory(t *testing.T) {
 	e := newPUBuildCheckout(t, false)
 	sha := e.staffCommit(t, "main", puBranch, "Platform update", map[string]string{"UPDATE.md": "x\n"})
 	stub := &puStub{updates: []appapi.PlatformUpdate{puAPIUpdate(sha)}}
@@ -323,16 +309,15 @@ func TestSubmitRefusesFromACheckoutWithUnrelatedHistory(t *testing.T) {
 		return &appapi.ForgejoCloneInfo{SourceHTTPURL: e.g.sourceURL()}, nil
 	}
 	var warn bytes.Buffer
-	_, err := submitPlatformUpdates(context.Background(), stub, cloneInfo, &warn, e.dir, gitSlug, false)
-	if !errors.Is(err, ErrUnmergedPlatformUpdate) {
-		t.Fatalf("want ErrUnmergedPlatformUpdate, got %v", err)
+	n, err := submitPlatformUpdates(context.Background(), stub, cloneInfo, &warn, e.dir, gitSlug, false)
+	if err != nil || n != 1 {
+		t.Fatalf("applied %d, err %v\n%s", n, err, warn.String())
 	}
-	if !strings.Contains(err.Error(), "shares no history with my-block's source repository") ||
-		!strings.Contains(err.Error(), "pass --allow-unmerged-platform-update to submit without it") {
-		t.Fatalf("the refusal must say why and name the override:\n%s", err)
+	if b, err := os.ReadFile(filepath.Join(e.dir, "UPDATE.md")); err != nil || string(b) != "x\n" {
+		t.Fatalf("the update was not applied: %q %v", b, err)
 	}
-	if len(stub.resolved()) != 0 {
-		t.Fatalf("resolve called: %+v", stub.resolved())
+	if got := stub.resolved(); len(got) != 1 || got[0] != (puResolve{puID, "merged", e.head(t)}) {
+		t.Fatalf("resolve calls = %+v, want merged with HEAD", got)
 	}
 }
 
@@ -501,14 +486,59 @@ func TestPlatformUpdateDirtyCheckIsScopedToTheAppDirectory(t *testing.T) {
 			t.Fatalf("resolve called: %+v", stub.resolved())
 		}
 	})
-	t.Run("a dirty file in the app blocks (invariant)", func(t *testing.T) {
+	t.Run("a dirty file in the app: the update is applied beside it, and committed alone", func(t *testing.T) {
 		e, sha, appDir := setup(t, map[string]string{"apps/my-block/UPDATE.md": "staff\n"})
+		before := e.head(t)
 		write(t, filepath.Join(appDir, "app.txt"), "wip\n")
 		stub := &puStub{}
-		_, out, err := merge(e, appDir, sha, stub)
-		want := "unmerged platform update: " + appDir + " has uncommitted changes, so 1 platform update(s) from Civitai staff were not merged into it — commit or discard your changes, then run the command again"
-		if err == nil || err.Error() != want {
-			t.Fatalf("error =\n%v\nwant\n%s\n%s", err, want, out)
+		n, out, err := merge(e, appDir, sha, stub)
+		if err != nil || n != 1 {
+			t.Fatalf("applied %d, err %v\n%s", n, err, out)
+		}
+		if got := read(filepath.Join(appDir, "UPDATE.md")); got != "staff\n" {
+			t.Fatalf("UPDATE.md = %q", got)
+		}
+		if got := read(filepath.Join(appDir, "app.txt")); got != "wip\n" {
+			t.Fatalf("the owner's work was touched: %q", got)
+		}
+		if changed := strings.TrimSpace(mustGitOut(t, e.dir, "show", "--name-only", "--format=", "HEAD")); changed != "apps/my-block/UPDATE.md" {
+			t.Fatalf("the update commit holds %q, want only the update's file", changed)
+		}
+		if parent := strings.TrimSpace(mustGitOut(t, e.dir, "rev-parse", "HEAD^")); parent != before {
+			t.Fatalf("HEAD^ = %s, want %s", parent, before)
+		}
+		if st := mustGitOut(t, e.dir, "status", "--porcelain", "--untracked-files=no"); st != " M apps/my-block/app.txt\n" {
+			t.Fatalf("status = %q, want only the owner's change left", st)
+		}
+		if got := stub.resolved(); len(got) != 1 || got[0] != (puResolve{puID, "merged", e.head(t)}) {
+			t.Fatalf("resolve calls = %+v, want merged with HEAD", got)
+		}
+	})
+	t.Run("a dirty file the update changes: merged into it, left uncommitted", func(t *testing.T) {
+		// A five-line base, so the owner's edit (line 1) and the update's (line 5)
+		// are far enough apart to merge cleanly.
+		e2 := newPUEnv(t, map[string]string{"apps/my-block/app.txt": "a\nb\nc\nd\ne\n", "other/y.txt": "y\n"})
+		sha2 := e2.staffCommit(t, "main", puBranch, "Platform update", map[string]string{"apps/my-block/app.txt": "a\nb\nc\nd\nE\n"})
+		appDir := filepath.Join(e2.dir, "apps", "my-block")
+		before := e2.head(t)
+		write(t, filepath.Join(appDir, "app.txt"), "A\nb\nc\nd\ne\n")
+		stub := &puStub{}
+		n, out, err := merge(e2, appDir, sha2, stub)
+		if err != nil || n != 1 {
+			t.Fatalf("applied %d, err %v\n%s", n, err, out)
+		}
+		if got := read(filepath.Join(appDir, "app.txt")); got != "A\nb\nc\nd\nE\n" {
+			t.Fatalf("app.txt = %q, want both changes", got)
+		}
+		if head := e2.head(t); head != before {
+			t.Fatal("committed the owner's unfinished work together with the update")
+		}
+		if !strings.Contains(out, "; it is not committed, because you have uncommitted changes to the same file(s).\n") {
+			t.Fatalf("no notice:\n%s", out)
+		}
+		// In no commit, so not reported merged.
+		if got := stub.resolved(); len(got) != 0 {
+			t.Fatalf("reported an uncommitted apply: %+v", got)
 		}
 	})
 }

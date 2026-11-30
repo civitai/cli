@@ -925,15 +925,30 @@ itself, as an `sdk-below-floor` advisory under the success line.
 **Platform updates from Civitai staff.** Staff can push an update to your app
 (an SDK bump, say) as one commit in its source repository. A submit that would
 upload asks for open updates (pending, or not yet merged after a conflict) and
-merges each into the checkout first, the
+applies each first, the
 same way [`app pull`](#pull-your-apps-repository-app-pull) does, so the bundle
-carries it; push the merge afterwards so your own repository keeps it. Submit
-**refuses** while an update is unmerged (it conflicts, the app directory has
-uncommitted changes, the directory is not a git checkout, or the checkout shares
-no history with the source repository), because a bundle built without it would
-silently drop it. The **server checks too**: it refuses any bundle missing a
-staff update that no approved version has shipped yet (`platform_update_missing`;
-the CLI lists the updates it names). `--allow-unmerged-platform-update` submits
+carries it. A checkout of the app's source repository gets a git merge of the
+update's commit (push the merge afterwards). **Anywhere else** — your own
+repository with its own history (an app whose source is on GitHub), a directory
+that is not a git checkout, a tree with uncommitted changes — the update is
+applied to the working tree with a **3-way merge** per file, so your own edits
+to the same files are kept; in a git checkout the files it wrote are committed
+on their own (unless you have uncommitted changes to one of them), and one line
+says what was applied and why; once a commit holds it, Civitai is told it was
+merged (outside a git checkout, merged with no commit; a server too old to
+accept that is ignored quietly). A file that already carries the update's change is left alone (a
+`package.json` or `pnpm-lock.yaml` counts once it has the update's dependency
+versions), and a CRLF working copy stays CRLF. A `pnpm-lock.yaml` that cannot be
+merged is never merged by hand: the command says to run `pnpm install`. Submit **refuses** only on a **conflict**, printing the update's
+id, reason and sender, each conflicting file with the hunk, and the update's own
+change to that file: edit the file to carry it and submit again.
+`civitai app platform-updates [dir] --json` does the same without submitting and
+prints the outcome as JSON, for an agent. The **server checks too**: it refuses
+any bundle missing a staff update that no approved version has shipped yet
+(`platform_update_missing`) — including one already merged elsewhere or
+submitted on your behalf by staff. When the refusal names the update's commits,
+the CLI applies them the same way and submits **once more**; otherwise it lists
+the updates it names. `--allow-unmerged-platform-update` submits
 without it, lists what it left out, and is sent with the submission
 (`allowUnmergedPlatformUpdate: true`), where it is **recorded for the moderator**
 who reviews it. A server without platform updates prints nothing, and a client
@@ -1306,13 +1321,20 @@ conflicts, and reports it merged once it applies or once you have merged that
 commit by hand and committed. The printed commands quote the directory and the
 URL and carry the credential helper, so they paste as-is. A merge git stops
 without a conflict (a failing commit signer or hook) is aborted and reported as
-that, not as a conflict. An app directory with uncommitted changes is never
-merged into (exit `1`; commit or discard, then pull again); changes elsewhere
-in a larger repository do not count unless the merge would touch them. A
-checkout of the **build repository**, or of any history the source repository
-does not share, is not merged into: the command says so and prints the `git
-fetch <url> <commit> && git cherry-pick <commit>` that applies it there, or
-pull the source repository into a new directory. On a **detached HEAD** the
+that, not as a conflict. An app directory with **uncommitted changes**, and a
+checkout of the **build repository** or of any history the source repository
+does not share, is never git-merged into: the update is applied to the working
+tree with a 3-way merge per file (your own edits to the same files are kept),
+committed on its own unless you have uncommitted changes to one of its files,
+and announced in one line:
+
+```text
+Applied Civitai platform update apu_… to main.js (CivitaiOfficial (App Assistant): Bump @civitai/sdk to 0.40) and committed it as 3f9a…; push it so your repository keeps it.
+```
+
+A conflict there writes nothing of that update and prints each file's
+conflicting hunk and the update's own change to it, then exits `1`; edit the
+file to carry the change and run the command again. On a **detached HEAD** the
 update is merged, but the merge commit is on no branch, so the command says to
 push or branch it and does not report it merged. A server without platform
 updates prints nothing; a server that answers "App not found" for the app

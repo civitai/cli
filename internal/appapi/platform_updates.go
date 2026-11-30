@@ -189,12 +189,23 @@ func (c *Client) VerifyPlatformUpdateCommit(ctx context.Context, slug, commitSha
 	return out.Verified, nil
 }
 
+// ErrPlatformUpdateMergedNeedsCommit is an older server's refusal of `merged`
+// WITHOUT a commit (before civitai/civitai#10977 it required mergeCommitSha).
+// Recognised only by that server's own message, so no other BAD_REQUEST is
+// mistaken for it.
+var ErrPlatformUpdateMergedNeedsCommit = errors.New("platform updates: the server requires a commit to report an update merged")
+
+// platformUpdateMergedNeedsCommitMsg is the older server's message
+// (app-platform-update.service.ts before civitai/civitai#10977).
+const platformUpdateMergedNeedsCommitMsg = "is required when outcome is merged"
+
 // ResolvePlatformUpdate reports the owner-side outcome of one update.
-// mergeCommitSha is sent only for PlatformUpdateMerged (the server requires it
-// there and has no use for it otherwise).
+// mergeCommitSha is sent only for PlatformUpdateMerged, and only when there is
+// one: `merged` with none is an update applied outside a git checkout. A server
+// that still requires it answers ErrPlatformUpdateMergedNeedsCommit.
 func (c *Client) ResolvePlatformUpdate(ctx context.Context, id, outcome, mergeCommitSha string) error {
 	in := map[string]string{"id": id, "outcome": outcome}
-	if outcome == PlatformUpdateMerged {
+	if outcome == PlatformUpdateMerged && mergeCommitSha != "" {
 		in["mergeCommitSha"] = mergeCommitSha
 	}
 	body, err := json.Marshal(map[string]any{"json": in})
@@ -214,7 +225,11 @@ func (c *Client) ResolvePlatformUpdate(ctx context.Context, id, outcome, mergeCo
 		return err
 	}
 	if status != http.StatusOK {
-		return platformUpdatesError(PlatformUpdatesResolvePath, status, raw)
+		perr := platformUpdatesError(PlatformUpdatesResolvePath, status, raw)
+		if status == http.StatusBadRequest && mergeCommitSha == "" && strings.Contains(perr.Error(), platformUpdateMergedNeedsCommitMsg) {
+			return fmt.Errorf("%w: %v", ErrPlatformUpdateMergedNeedsCommit, perr)
+		}
+		return perr
 	}
 	return nil
 }
@@ -285,6 +300,15 @@ type MissingPlatformUpdate struct {
 	Reason string
 	By     string   // the staff username, "" when absent
 	Paths  []string // changed paths, "" entries dropped
+	// CommitSha and BaseCommitSha are the update's recorded commits in the app's
+	// source repository, "" when the server did not send them (a server before
+	// they were added to the refusal). With both, a client can apply the update
+	// and submit again without asking the developer to.
+	CommitSha     string
+	BaseCommitSha string
+	// Unreadable: the server could not read the update's commits from the
+	// source repository, so no client can apply it; staff can withdraw it.
+	Unreadable bool
 }
 
 // decodeMissingPlatformUpdate reads one entry. `by` may be {username} or a bare
@@ -292,15 +316,22 @@ type MissingPlatformUpdate struct {
 // other shape is left empty rather than dropping the entry.
 func decodeMissingPlatformUpdate(raw json.RawMessage) (MissingPlatformUpdate, bool) {
 	var in struct {
-		ID     string          `json:"id"`
-		Reason string          `json:"reason"`
-		By     json.RawMessage `json:"by"`
-		Paths  json.RawMessage `json:"paths"`
+		ID            string          `json:"id"`
+		Reason        string          `json:"reason"`
+		By            json.RawMessage `json:"by"`
+		Paths         json.RawMessage `json:"paths"`
+		CommitSha     json.RawMessage `json:"commitSha"`
+		BaseCommitSha json.RawMessage `json:"baseCommitSha"`
+		Unreadable    json.RawMessage `json:"unreadable"`
 	}
 	if json.Unmarshal(raw, &in) != nil {
 		return MissingPlatformUpdate{}, false
 	}
 	u := MissingPlatformUpdate{ID: in.ID, Reason: in.Reason}
+	// Read leniently: a sha in another shape is left empty, never fatal.
+	_ = json.Unmarshal(in.CommitSha, &u.CommitSha)
+	_ = json.Unmarshal(in.BaseCommitSha, &u.BaseCommitSha)
+	_ = json.Unmarshal(in.Unreadable, &u.Unreadable)
 	var byObj struct {
 		Username *string `json:"username"`
 	}
