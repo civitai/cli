@@ -195,12 +195,13 @@ merged: the merge is aborted, the command prints how to merge that commit by
 hand, and it exits non-zero; every later pull retries it, and reports it merged
 once it applies or once you have merged that commit by hand and committed. A
 merge git stops without a conflict (a failing commit signer or hook) is aborted
-and reported as that. An app directory with uncommitted changes is never merged
-into; commit or discard them and pull again (changes elsewhere in a larger
-repository do not count unless the merge would touch them). A checkout of the
-build repository, or of any history the source repository does not share, is
-not merged into: the command prints the git fetch + cherry-pick that applies
-the commit there. On a detached HEAD the update is merged but not reported
+and reported as that. An app directory with uncommitted changes, and a checkout
+of the build repository or of any history the source repository does not
+share, is never git-merged into: the update is applied to the working tree
+with a 3-way merge per file instead (your edits to the same files are kept),
+committed on its own unless you have uncommitted changes to one of its files,
+and announced in one line; a conflict there prints each file's conflicting
+hunk and the update's own change to it, and exits non-zero. On a detached HEAD the update is merged but not reported
 merged: the merge commit is on no branch until you push or branch it. A server
 without platform updates prints nothing.`,
 		Example: `  civitai app pull --app my-block               # clone into ./my-block

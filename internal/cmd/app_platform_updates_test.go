@@ -52,6 +52,10 @@ type puFake struct {
 	// submitResp as its body (the server's own platform-update check).
 	submitStatus int
 	submitResp   string
+	// submitRefusals, when non-zero, limits the refusal to the first N submits;
+	// later ones are accepted. submitCalls counts submit-version requests.
+	submitRefusals int
+	submitCalls    int
 }
 
 func (f *puFake) resolved() []puResolve {
@@ -136,9 +140,11 @@ func (f *puFake) handle(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	case "/api/v1/blocks/submit-version":
 		raw, _ := io.ReadAll(r.Body)
+		f.submitBody = nil
 		_ = json.Unmarshal(raw, &f.submitBody)
+		f.submitCalls++
 		w.Header().Set("Content-Type", "application/json")
-		if f.submitStatus != 0 {
+		if f.submitStatus != 0 && (f.submitRefusals == 0 || f.submitCalls <= f.submitRefusals) {
 			w.WriteHeader(f.submitStatus)
 			_, _ = io.WriteString(w, f.submitResp)
 			return true
@@ -428,9 +434,11 @@ func TestPlatformUpdateNoneIsSilent(t *testing.T) {
 	}
 }
 
-// 🔴 A checkout with uncommitted changes is never merged into: the command
-// fails, HEAD does not move, nothing is resolved.
-func TestPlatformUpdateRefusesADirtyTree(t *testing.T) {
+// 🔴 A checkout with uncommitted changes is never `git merge`d into, and no
+// longer refused either: the update is applied to the working tree beside the
+// owner's work and committed alone (it touches none of the dirty files);
+// nothing is reported merged, and the owner's change is untouched.
+func TestPlatformUpdateAppliesBesideADirtyTree(t *testing.T) {
 	e := newPUEnv(t, map[string]string{"shared.txt": "base\n"})
 	sha := e.staffCommit(t, "main", puBranch, "Platform update", map[string]string{"UPDATE.md": "x\n"})
 	e.fake.pending = []map[string]any{puUpdate(sha, false)}
@@ -440,25 +448,27 @@ func TestPlatformUpdateRefusesADirtyTree(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	out, _, err := e.pull(t)
-	if !errors.Is(err, ErrUnmergedPlatformUpdate) {
-		t.Fatalf("want ErrUnmergedPlatformUpdate, got %v\n%s", err, out)
+	out, errOut, err := e.pull(t)
+	if err != nil {
+		t.Fatalf("pull: %v\n%s\n%s", err, out, errOut)
 	}
-	wantErr := "unmerged platform update: my-block has uncommitted changes, so 1 platform update(s) from Civitai staff were not merged into it — commit or discard your changes, then run the command again"
-	if err.Error() != wantErr {
-		t.Fatalf("error =\n%s\nwant\n%s", err, wantErr)
+	if parent := strings.TrimSpace(mustGitOut(t, e.dir, "rev-parse", "HEAD^")); parent != headBefore {
+		t.Fatalf("want one commit on top of %s, HEAD^ is %s", headBefore, parent)
 	}
-	if head := e.head(t); head != headBefore {
-		t.Fatalf("HEAD moved (%s → %s) on a dirty tree", headBefore, head)
+	if changed := strings.TrimSpace(mustGitOut(t, e.dir, "show", "--name-only", "--format=", "HEAD")); changed != "UPDATE.md" {
+		t.Fatalf("the update commit holds %q", changed)
 	}
-	if _, err := os.Stat(filepath.Join(e.dir, "UPDATE.md")); !os.IsNotExist(err) {
-		t.Fatalf("the update reached a dirty tree: %v", err)
-	}
-	if got := e.fake.resolved(); len(got) != 0 {
-		t.Fatalf("resolve called on a refusal: %+v", got)
+	if b, _ := os.ReadFile(filepath.Join(e.dir, "UPDATE.md")); string(b) != "x\n" {
+		t.Fatalf("UPDATE.md = %q", b)
 	}
 	if b, _ := os.ReadFile(filepath.Join(e.dir, "shared.txt")); string(b) != "work in progress\n" {
 		t.Fatalf("the owner's uncommitted change was touched: %q", b)
+	}
+	if st := mustGitOut(t, e.dir, "status", "--porcelain", "--untracked-files=no"); st != " M shared.txt\n" {
+		t.Fatalf("status = %q", st)
+	}
+	if got := e.fake.resolved(); len(got) != 0 {
+		t.Fatalf("resolve called for a 3-way apply: %+v", got)
 	}
 }
 
@@ -546,26 +556,27 @@ func puSubmitDir(t *testing.T) string {
 	return dir
 }
 
-// 🔴 Submit refuses while an update is unmerged and names the override; the
-// submit route is never reached.
-func TestSubmitRefusesWithAnUnmergedPlatformUpdate(t *testing.T) {
+// A submit from a directory that is not a git checkout (puSubmitDir) applies
+// an update that CREATES a file, and the bundle carries it.
+func TestSubmitAppliesACreatingUpdateOutsideACheckout(t *testing.T) {
 	e := newPUEnv(t, nil)
 	sha := e.staffCommit(t, "main", puBranch, "Platform update", map[string]string{"UPDATE.md": "x\n"})
 	e.fake.pending = []map[string]any{puUpdate(sha, false)}
 	dir := puSubmitDir(t)
 
 	_, errOut, err := run(t, "app", "submit", dir, "--yes")
-	if !errors.Is(err, ErrUnmergedPlatformUpdate) {
-		t.Fatalf("want ErrUnmergedPlatformUpdate, got %v\n%s", err, errOut)
+	if err != nil {
+		t.Fatalf("submit: %v\n%s", err, errOut)
 	}
-	if !strings.Contains(err.Error(), "pass --allow-unmerged-platform-update to submit without it") {
-		t.Fatalf("the refusal must name the override flag:\n%s", err)
+	if got, ok := bundleFile(t, e.fake.submitBody, "UPDATE.md"); !ok || got != "x\n" {
+		t.Fatalf("the bundle's UPDATE.md = %q (present %v)", got, ok)
 	}
-	if !strings.Contains(err.Error(), "is not a git checkout") {
-		t.Fatalf("the refusal must say why it could not merge:\n%s", err)
+	if !strings.Contains(errOut, "Applied Civitai platform update "+puID+" to UPDATE.md (") {
+		t.Fatalf("no apply notice:\n%s", errOut)
 	}
-	if e.fake.submitBody != nil {
-		t.Fatal("the submit route was hit despite the refusal")
+	// Unverified (the fake did not confirm the commit): said so.
+	if !strings.Contains(errOut, "Could not verify that this update came from Civitai staff") {
+		t.Fatalf("no could-not-verify note:\n%s", errOut)
 	}
 }
 

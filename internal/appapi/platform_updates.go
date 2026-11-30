@@ -285,6 +285,12 @@ type MissingPlatformUpdate struct {
 	Reason string
 	By     string   // the staff username, "" when absent
 	Paths  []string // changed paths, "" entries dropped
+	// CommitSha and BaseCommitSha are the update's recorded commits in the app's
+	// source repository, "" when the server did not send them (a server before
+	// they were added to the refusal). With both, a client can apply the update
+	// and submit again without asking the developer to.
+	CommitSha     string
+	BaseCommitSha string
 }
 
 // decodeMissingPlatformUpdate reads one entry. `by` may be {username} or a bare
@@ -292,15 +298,20 @@ type MissingPlatformUpdate struct {
 // other shape is left empty rather than dropping the entry.
 func decodeMissingPlatformUpdate(raw json.RawMessage) (MissingPlatformUpdate, bool) {
 	var in struct {
-		ID     string          `json:"id"`
-		Reason string          `json:"reason"`
-		By     json.RawMessage `json:"by"`
-		Paths  json.RawMessage `json:"paths"`
+		ID            string          `json:"id"`
+		Reason        string          `json:"reason"`
+		By            json.RawMessage `json:"by"`
+		Paths         json.RawMessage `json:"paths"`
+		CommitSha     json.RawMessage `json:"commitSha"`
+		BaseCommitSha json.RawMessage `json:"baseCommitSha"`
 	}
 	if json.Unmarshal(raw, &in) != nil {
 		return MissingPlatformUpdate{}, false
 	}
 	u := MissingPlatformUpdate{ID: in.ID, Reason: in.Reason}
+	// Read leniently: a sha in another shape is left empty, never fatal.
+	_ = json.Unmarshal(in.CommitSha, &u.CommitSha)
+	_ = json.Unmarshal(in.BaseCommitSha, &u.BaseCommitSha)
 	var byObj struct {
 		Username *string `json:"username"`
 	}
