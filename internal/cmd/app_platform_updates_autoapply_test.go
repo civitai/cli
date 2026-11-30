@@ -188,9 +188,9 @@ func TestSubmitAutoAppliesPlatformUpdateToANonGitDir(t *testing.T) {
 	if !strings.Contains(errOut, wantLine) {
 		t.Fatalf("want on stderr:\n%s\ngot:\n%s", wantLine, errOut)
 	}
-	// No commit to name, and the server's resolve requires one: not reported.
-	if got := e.fake.resolved(); len(got) != 0 {
-		t.Fatalf("reported outside a checkout: %+v", got)
+	// No commit to name: reported merged WITHOUT one (civitai/civitai#10977).
+	if got := e.fake.resolved(); len(got) != 1 || got[0] != (puResolve{puID, "merged", ""}) || e.fake.resolveNoShaAttempts != 1 {
+		t.Fatalf("resolve calls = %+v (no-sha requests %d), want one merged with no commit", got, e.fake.resolveNoShaAttempts)
 	}
 }
 

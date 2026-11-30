@@ -189,12 +189,23 @@ func (c *Client) VerifyPlatformUpdateCommit(ctx context.Context, slug, commitSha
 	return out.Verified, nil
 }
 
+// ErrPlatformUpdateMergedNeedsCommit is an older server's refusal of `merged`
+// WITHOUT a commit (before civitai/civitai#10977 it required mergeCommitSha).
+// Recognised only by that server's own message, so no other BAD_REQUEST is
+// mistaken for it.
+var ErrPlatformUpdateMergedNeedsCommit = errors.New("platform updates: the server requires a commit to report an update merged")
+
+// platformUpdateMergedNeedsCommitMsg is the older server's message
+// (app-platform-update.service.ts before civitai/civitai#10977).
+const platformUpdateMergedNeedsCommitMsg = "is required when outcome is merged"
+
 // ResolvePlatformUpdate reports the owner-side outcome of one update.
-// mergeCommitSha is sent only for PlatformUpdateMerged (the server requires it
-// there and has no use for it otherwise).
+// mergeCommitSha is sent only for PlatformUpdateMerged, and only when there is
+// one: `merged` with none is an update applied outside a git checkout. A server
+// that still requires it answers ErrPlatformUpdateMergedNeedsCommit.
 func (c *Client) ResolvePlatformUpdate(ctx context.Context, id, outcome, mergeCommitSha string) error {
 	in := map[string]string{"id": id, "outcome": outcome}
-	if outcome == PlatformUpdateMerged {
+	if outcome == PlatformUpdateMerged && mergeCommitSha != "" {
 		in["mergeCommitSha"] = mergeCommitSha
 	}
 	body, err := json.Marshal(map[string]any{"json": in})
@@ -214,7 +225,11 @@ func (c *Client) ResolvePlatformUpdate(ctx context.Context, id, outcome, mergeCo
 		return err
 	}
 	if status != http.StatusOK {
-		return platformUpdatesError(PlatformUpdatesResolvePath, status, raw)
+		perr := platformUpdatesError(PlatformUpdatesResolvePath, status, raw)
+		if status == http.StatusBadRequest && mergeCommitSha == "" && strings.Contains(perr.Error(), platformUpdateMergedNeedsCommitMsg) {
+			return fmt.Errorf("%w: %v", ErrPlatformUpdateMergedNeedsCommit, perr)
+		}
+		return perr
 	}
 	return nil
 }

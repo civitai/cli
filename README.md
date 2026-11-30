@@ -935,7 +935,8 @@ applied to the working tree with a **3-way merge** per file, so your own edits
 to the same files are kept; in a git checkout the files it wrote are committed
 on their own (unless you have uncommitted changes to one of them), and one line
 says what was applied and why; once a commit holds it, Civitai is told it was
-merged. A file that already carries the update's change is left alone (a
+merged (outside a git checkout, merged with no commit; a server too old to
+accept that is ignored quietly). A file that already carries the update's change is left alone (a
 `package.json` or `pnpm-lock.yaml` counts once it has the update's dependency
 versions), and a CRLF working copy stays CRLF. A `pnpm-lock.yaml` that cannot be
 merged is never merged by hand: the command says to run `pnpm install`. Submit **refuses** only on a **conflict**, printing the update's

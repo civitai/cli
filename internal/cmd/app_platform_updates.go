@@ -648,6 +648,12 @@ func (r *platformUpdateRun) resolve(ctx context.Context, u appapi.PlatformUpdate
 		return false
 	}
 	if err := r.api.ResolvePlatformUpdate(ctx, u.ID, outcome, mergeSha); err != nil {
+		if errors.Is(err, appapi.ErrPlatformUpdateMergedNeedsCommit) {
+			// An older server, before it took `merged` without a commit: quiet.
+			// Nothing is lost; the update stays listed and the next run, which
+			// finds it already applied, reports it again.
+			return true
+		}
 		fmt.Fprintf(r.out, "Could not report platform update %s as %s to Civitai: %s\n", u.ID, outcome, puText(err.Error()))
 	}
 	return true

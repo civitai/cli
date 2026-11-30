@@ -43,8 +43,9 @@ import (
 //
 // 🔴 REPORTED `merged` WITH THE COMMIT THAT HOLDS IT (reportHeld): the update's
 // files committed and unchanged from HEAD, on a branch. That clears an earlier
-// `conflicted` and stops it being listed. Not outside a checkout: the server's
-// resolve requires a commit sha, and there is none.
+// `conflicted` and stops it being listed. Outside a checkout it is reported
+// `merged` WITHOUT a commit (civitai/civitai#10977); a server older than that
+// refuses it with one specific BAD_REQUEST, which is ignored quietly.
 //
 // 🔴 COMMITTED ONLY WHEN THAT TOUCHES NOTHING ELSE. In a git checkout the files
 // the update wrote are committed on their own (`git commit -- <paths>`), so the
@@ -644,6 +645,8 @@ func (r *platformUpdateRun) applyTree(ctx context.Context, u appapi.PlatformUpda
 		}
 		if isCheckout {
 			r.reportHeld(ctx, u, root, paths)
+		} else {
+			r.resolve(ctx, u, appapi.PlatformUpdateMerged, "") // applied outside git: no commit to name
 		}
 		return false, nil
 	}
@@ -705,10 +708,14 @@ func (r *platformUpdateRun) applyTree(ctx context.Context, u appapi.PlatformUpda
 	}
 	// Committed, so HEAD holds it: reported merged with that commit (it clears
 	// an earlier `conflicted` too). Never from a detached HEAD, and never for a
-	// change left uncommitted. Outside a checkout there is no commit to name, and
-	// the server's resolve requires one, so nothing is reported.
+	// change left uncommitted.
 	if isCheckout && commit {
 		r.reportHeld(ctx, u, root, paths)
+	}
+	if !isCheckout {
+		// Outside a checkout there is no commit: `merged` without one
+		// (civitai/civitai#10977). An older server's refusal of that is quiet.
+		r.resolve(ctx, u, appapi.PlatformUpdateMerged, "")
 	}
 	return true, nil
 }

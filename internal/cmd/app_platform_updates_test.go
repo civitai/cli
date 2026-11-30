@@ -56,6 +56,11 @@ type puFake struct {
 	// later ones are accepted. submitCalls counts submit-version requests.
 	submitRefusals int
 	submitCalls    int
+	// resolveRefuseNoSha, when set, answers a `merged` sent WITHOUT
+	// mergeCommitSha with this BAD_REQUEST message (an older server), and
+	// records nothing. resolveNoShaAttempts counts such requests either way.
+	resolveRefuseNoSha   string
+	resolveNoShaAttempts int
 }
 
 func (f *puFake) resolved() []puResolve {
@@ -118,7 +123,17 @@ func (f *puFake) handle(w http.ResponseWriter, r *http.Request) bool {
 		in := input()
 		id, _ := in["id"].(string)
 		outcome, _ := in["outcome"].(string)
-		ms, _ := in["mergeCommitSha"].(string)
+		ms, hasSha := in["mergeCommitSha"].(string)
+		if outcome == "merged" && !hasSha {
+			f.resolveNoShaAttempts++
+			if f.resolveRefuseNoSha != "" {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"json": map[string]any{
+					"message": f.resolveRefuseNoSha, "code": -32600,
+					"data": map[string]any{"code": "BAD_REQUEST", "httpStatus": 400, "path": "appPlatformUpdates.resolve"}}}})
+				return true
+			}
+		}
 		f.resolves = append(f.resolves, puResolve{id, outcome, ms})
 		for _, u := range f.pending {
 			if u["id"] == id {

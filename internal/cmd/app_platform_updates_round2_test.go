@@ -486,3 +486,76 @@ func TestSubmitDoesNotApplyAnUnreadableRefusalEntry(t *testing.T) {
 		t.Fatalf("tried to fetch an unreadable update:\n%s", errOut)
 	}
 }
+
+// --- merged without a commit, outside a git checkout (civitai/civitai#10977) ---
+
+// puOldServerNoShaMsg is the refusal of a server before civitai/civitai#10977.
+const puOldServerNoShaMsg = "mergeCommitSha (a full lowercase commit id) is required when outcome is merged"
+
+func puNonGitApp(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for p, c := range files {
+		if err := os.WriteFile(filepath.Join(dir, p), []byte(c), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// 🔴 An older server refuses `merged` without a commit with one specific
+// BAD_REQUEST: ignored quietly, and the submit goes ahead.
+func TestPlatformUpdateOutsideGitOldServerRefusalIsQuiet(t *testing.T) {
+	e := newPUEnv(t, puStaticSeed(t))
+	puStaticUpdate(t, e)
+	e.fake.resolveRefuseNoSha = puOldServerNoShaMsg
+	dir := puNonGitApp(t, puStaticSeed(t))
+
+	_, errOut, err := run(t, "app", "submit", dir, "--yes")
+	if err != nil {
+		t.Fatalf("submit failed over the report: %v\n%s", err, errOut)
+	}
+	if e.fake.submitBody == nil {
+		t.Fatal("the submit route was not reached")
+	}
+	if e.fake.resolveNoShaAttempts != 1 {
+		t.Fatalf("CONTROL: no-sha merged requests = %d, want 1 (the refusal path was not exercised)", e.fake.resolveNoShaAttempts)
+	}
+	if strings.Contains(errOut, "Could not report") {
+		t.Fatalf("the old server's refusal was printed:\n%s", errOut)
+	}
+}
+
+// Any OTHER refusal of the report is still said (never fails the submit): the
+// quiet case is that one message only.
+func TestPlatformUpdateOutsideGitOtherReportRefusalIsPrinted(t *testing.T) {
+	e := newPUEnv(t, puStaticSeed(t))
+	puStaticUpdate(t, e)
+	e.fake.resolveRefuseNoSha = "mergeCommitSha must be a full lowercase commit id"
+	dir := puNonGitApp(t, puStaticSeed(t))
+
+	_, errOut, err := run(t, "app", "submit", dir, "--yes")
+	if err != nil {
+		t.Fatalf("submit: %v\n%s", err, errOut)
+	}
+	if !strings.Contains(errOut, "Could not report platform update "+puID+" as merged to Civitai:") {
+		t.Fatalf("a different refusal must be printed:\n%s", errOut)
+	}
+}
+
+// Already applied outside a checkout: reported merged without a commit too,
+// so it stops being listed and re-fetched.
+func TestPlatformUpdateHeldOutsideGitIsReportedMerged(t *testing.T) {
+	e := newPUEnv(t, puStaticSeed(t))
+	puStaticUpdate(t, e)
+	files := puStaticSeed(t)
+	files["main.js"] = puImportNew + puMainBody
+	dir := puNonGitApp(t, files)
+
+	if _, errOut, err := run(t, "app", "platform-updates", dir); err != nil {
+		t.Fatalf("%v\n%s", err, errOut)
+	}
+	if got := e.fake.resolved(); len(got) != 1 || got[0] != (puResolve{puID, "merged", ""}) {
+		t.Fatalf("resolve calls = %+v, want merged with no commit", got)
+	}
+}
