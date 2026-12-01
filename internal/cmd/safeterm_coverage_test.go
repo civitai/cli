@@ -205,6 +205,11 @@ var safeTermCoveredBy = map[string]safeTermCoverage{
 	"printAppDetail": {"TestReadRenderersStripTheInvisibleClass",
 		"`app view`: name, slug, tagline, category, content rating, description, and BOTH arms " +
 			"of the kind switch (onsite live URL; offsite subKind / external URL / client id)"},
+	"printAppSearch": {"TestAppSearchSanitizesServerText",
+		"`app search` rows: name, slug, kind, category and creator from the app-search service"},
+	"newAppSearchCmd": {"TestAppSearchVerboseSanitizesTheEndpoint",
+		"`app search --verbose`: the registry-supplied endpoint (red when its safeTermSingle is deleted); " +
+			"the fallback Reason is also gated, but every Reason quoting server text uses %q, so no test can turn that one red"},
 	"appCardAuthor": {"TestReadRenderersStripTheInvisibleClass",
 		"the creator chip shared by the app list and detail"},
 	"appViewOwnedAdvice": {"TestReadRenderersStripTheInvisibleClass",

@@ -1,0 +1,444 @@
+// Package registry resolves a service's endpoint through the public Civitai
+// registry (spec: civitai/civitai-registry spec/registry.md, Bindings → HTTP),
+// so a client reads where a service lives instead of hard-coding it.
+//
+// It is deliberately a small, bounded, read-only consumer:
+//
+//   - One `GET /subscribe?schema=…&urn=…` over SSE, read up to the snapshot's
+//     `live` event, then closed. It never stays subscribed.
+//   - The whole exchange is bounded by Resolver.Timeout and a byte cap.
+//   - An endpoint is only ever taken from the registry if it is https and on an
+//     allowed host suffix (civitai.com). A registry relay could be compromised,
+//     and the CLI must not be pointed at a foreign host by one.
+//   - Every failure — disabled, timeout, non-200, parse error, missing entity,
+//     an `end` or `error` event, a disallowed endpoint — returns the caller's
+//     fallback URL. Discovery failing never fails the command.
+//   - A validated answer is cached on disk (path supplied by the caller) with a
+//     TTL, keyed by URN, so a normal invocation makes no registry request.
+//
+// It does NOT import internal/config: the cache path is the caller's choice, so
+// this package's tests cannot reach the developer's real config directory.
+package registry
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// DefaultBaseURL is the public registry the CLI reads.
+const DefaultBaseURL = "https://registry.civitai.com"
+
+// EnvBaseURL overrides the registry base URL.
+const EnvBaseURL = "CIVITAI_REGISTRY_URL"
+
+// EnvDisable, set to anything but "", "0", "false", "no" or "off" (case- and
+// space-insensitive), turns discovery off: the fallback URL is used and no
+// registry request is made.
+const EnvDisable = "CIVITAI_NO_REGISTRY"
+
+// ServiceSchema is the schema the apps platform advertises its services under.
+const ServiceSchema = "urn:schema:apps.civitai.com:service@v1"
+
+// DefaultTimeout bounds the whole registry exchange.
+const DefaultTimeout = 3 * time.Second
+
+// DefaultTTL is how long a cached endpoint is used before asking again.
+const DefaultTTL = 24 * time.Hour
+
+// maxStreamBytes caps what is read from the registry before `live`. The live
+// snapshot for the service schema is ~4 KiB; 1 MiB is generous headroom while
+// still bounding a misbehaving server.
+const maxStreamBytes = 1 << 20
+
+// DefaultAllowedHostSuffixes are the hosts an endpoint may name. A host matches
+// when it equals a suffix or ends with "." + suffix.
+var DefaultAllowedHostSuffixes = []string{"civitai.com"}
+
+// Source says where a Resolution's URL came from.
+type Source string
+
+const (
+	SourceRegistry Source = "registry"
+	SourceCache    Source = "cache"
+	SourceFallback Source = "fallback"
+)
+
+// Resolution is the endpoint to use and why.
+type Resolution struct {
+	URL    string
+	Source Source
+	// Reason is set when Source is SourceFallback: why discovery was not used.
+	Reason string
+}
+
+// Resolver resolves service endpoints. The zero value is not usable; build one
+// with New and adjust fields as needed.
+type Resolver struct {
+	BaseURL             string
+	HTTPClient          *http.Client
+	Timeout             time.Duration
+	TTL                 time.Duration
+	CachePath           string // "" disables the cache
+	AllowedHostSuffixes []string
+	Disabled            bool
+	Now                 func() time.Time
+}
+
+// New builds a Resolver with the defaults, applying the EnvBaseURL and
+// EnvDisable overrides from the environment. cachePath may be "".
+func New(cachePath string) *Resolver {
+	base := DefaultBaseURL
+	if v := strings.TrimSpace(os.Getenv(EnvBaseURL)); v != "" {
+		base = v
+	}
+	return &Resolver{
+		BaseURL:             base,
+		HTTPClient:          NewHTTPClient(nil),
+		Timeout:             DefaultTimeout,
+		TTL:                 DefaultTTL,
+		CachePath:           cachePath,
+		AllowedHostSuffixes: DefaultAllowedHostSuffixes,
+		Disabled:            envTruthy(os.Getenv(EnvDisable)),
+		Now:                 time.Now,
+	}
+}
+
+// NewHTTPClient returns a client over transport (nil: the default transport)
+// that refuses any redirect off the original request's host or from https to
+// http. A registry, or an endpoint it advertised, must not be able to bounce
+// the CLI to a host the allowlist never checked.
+func NewHTTPClient(transport http.RoundTripper) *http.Client {
+	return &http.Client{Transport: transport, CheckRedirect: CheckRedirect}
+}
+
+// CheckRedirect is the redirect policy of NewHTTPClient: at most 10 hops, each
+// on the original request's host (case-insensitive, port included), and never
+// from https to http.
+func CheckRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) == 0 {
+		return nil
+	}
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	first, prev := via[0].URL, via[len(via)-1].URL
+	if !strings.EqualFold(req.URL.Host, first.Host) {
+		return fmt.Errorf("refusing cross-host redirect from %s to %s", first.Host, req.URL.Host)
+	}
+	if prev.Scheme == "https" && req.URL.Scheme != "https" {
+		return fmt.Errorf("refusing redirect from https to %s", req.URL.Scheme)
+	}
+	return nil
+}
+
+func envTruthy(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", "0", "false", "no", "off":
+		return false
+	}
+	return true
+}
+
+// Endpoint returns the endpoint advertised for urn under schema, or fallback on
+// any failure. It never returns an error: the Reason says why it fell back.
+func (r *Resolver) Endpoint(ctx context.Context, schema, urn, fallback string) Resolution {
+	fb := func(reason string) Resolution {
+		return Resolution{URL: fallback, Source: SourceFallback, Reason: reason}
+	}
+	if r.Disabled {
+		return fb("discovery disabled by " + EnvDisable)
+	}
+	now := r.now()
+	if ep, ok := r.cached(urn, now); ok {
+		return Resolution{URL: ep, Source: SourceCache}
+	}
+	ep, err := r.fetch(ctx, schema, urn)
+	if err != nil {
+		return fb(err.Error())
+	}
+	if err := r.validate(ep); err != nil {
+		return fb(err.Error())
+	}
+	r.store(urn, ep, now)
+	return Resolution{URL: ep, Source: SourceRegistry}
+}
+
+func (r *Resolver) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
+}
+
+// validate accepts only an absolute https URL, with no userinfo, on an allowed
+// host suffix.
+func (r *Resolver) validate(ep string) error {
+	u, err := url.Parse(ep)
+	if err != nil {
+		return fmt.Errorf("endpoint %q does not parse: %v", ep, err)
+	}
+	if u.Scheme != "https" {
+		return fmt.Errorf("endpoint %q is not https", ep)
+	}
+	if u.User != nil {
+		return fmt.Errorf("endpoint %q carries userinfo", ep)
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "" {
+		return fmt.Errorf("endpoint %q has no host", ep)
+	}
+	for _, s := range r.AllowedHostSuffixes {
+		s = strings.ToLower(strings.TrimPrefix(s, "."))
+		if s != "" && (host == s || strings.HasSuffix(host, "."+s)) {
+			return nil
+		}
+	}
+	return fmt.Errorf("endpoint host %q is not on an allowed suffix (%s)", host, strings.Join(r.AllowedHostSuffixes, ", "))
+}
+
+// sseEntity is the part of an upsert's entity this consumer reads.
+type sseEntity struct {
+	URN     string   `json:"urn"`
+	Schemas []string `json:"schemas"`
+	Body    struct {
+		Endpoint string `json:"endpoint"`
+	} `json:"body"`
+}
+
+// fetch subscribes, reads the snapshot up to `live`, and returns the target's
+// endpoint. Upserts and deletes for the URN are applied in order, so a delete
+// after an upsert leaves it missing.
+func (r *Resolver) fetch(ctx context.Context, schema, urn string) (string, error) {
+	timeout := r.Timeout
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	base, err := url.Parse(strings.TrimRight(r.BaseURL, "/") + "/subscribe")
+	if err != nil {
+		return "", fmt.Errorf("registry URL %q does not parse: %v", r.BaseURL, err)
+	}
+	q := url.Values{}
+	q.Set("schema", schema)
+	q.Set("urn", urn)
+	base.RawQuery = q.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base.String(), nil)
+	if err != nil {
+		return "", fmt.Errorf("registry request: %v", err)
+	}
+	req.Header.Set("Accept", "text/event-stream")
+	client := r.HTTPClient
+	if client == nil {
+		client = NewHTTPClient(nil)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return "", fmt.Errorf("registry timed out after %s", timeout)
+		}
+		return "", fmt.Errorf("registry unreachable: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("registry answered HTTP %d", resp.StatusCode)
+	}
+
+	var (
+		endpoint string
+		found    bool
+		event    string
+		data     []string
+	)
+	sc := bufio.NewScanner(io.LimitReader(resp.Body, maxStreamBytes))
+	sc.Buffer(make([]byte, 0, 64*1024), maxStreamBytes)
+	for sc.Scan() {
+		line := sc.Text()
+		if line != "" {
+			if strings.HasPrefix(line, ":") {
+				continue // SSE comment / keepalive
+			}
+			field, value, _ := strings.Cut(line, ":")
+			value = strings.TrimPrefix(value, " ")
+			switch field {
+			case "event":
+				event = value
+			case "data":
+				data = append(data, value)
+			}
+			continue
+		}
+		// Blank line: dispatch.
+		ev, payload := event, strings.Join(data, "\n")
+		event, data = "", nil
+		if ev == "" && payload == "" {
+			continue
+		}
+		switch ev {
+		case "upsert":
+			var d struct {
+				Entity *sseEntity `json:"entity"`
+			}
+			if err := json.Unmarshal([]byte(payload), &d); err != nil || d.Entity == nil {
+				return "", fmt.Errorf("registry sent a malformed upsert")
+			}
+			if d.Entity.URN != urn {
+				continue // a relay that ignored ?urn= — not ours
+			}
+			if !contains(d.Entity.Schemas, schema) {
+				return "", fmt.Errorf("registry entity %s does not carry schema %s", urn, schema)
+			}
+			endpoint, found = d.Entity.Body.Endpoint, true
+		case "delete":
+			var d struct {
+				URN string `json:"urn"`
+			}
+			if err := json.Unmarshal([]byte(payload), &d); err != nil {
+				return "", fmt.Errorf("registry sent a malformed delete")
+			}
+			if d.URN == urn {
+				endpoint, found = "", false
+			}
+		case "live":
+			if !found {
+				return "", fmt.Errorf("registry does not advertise %s", urn)
+			}
+			if endpoint == "" {
+				return "", fmt.Errorf("registry entity %s has no endpoint", urn)
+			}
+			return endpoint, nil
+		case "end":
+			return "", fmt.Errorf("registry ended the stream before live")
+		case "error":
+			return "", fmt.Errorf("registry sent an error event")
+		default:
+			// `progress` moves only the cursor; an event this consumer does not
+			// know is skipped, as an SSE client skips one.
+		}
+	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return "", fmt.Errorf("registry timed out after %s", timeout)
+	}
+	if err := sc.Err(); err != nil {
+		return "", fmt.Errorf("registry stream: %v", err)
+	}
+	return "", fmt.Errorf("registry stream closed before live")
+}
+
+func contains(xs []string, x string) bool {
+	for _, v := range xs {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
+// cacheEntry is one cached resolution. Registry records which registry answered,
+// so pointing EnvBaseURL elsewhere does not serve another registry's answer.
+type cacheEntry struct {
+	Endpoint  string    `json:"endpoint"`
+	Registry  string    `json:"registry"`
+	FetchedAt time.Time `json:"fetched_at"`
+}
+
+type cacheFile struct {
+	Entries map[string]cacheEntry `json:"entries"`
+}
+
+func (r *Resolver) readCache() cacheFile {
+	var c cacheFile
+	if r.CachePath == "" {
+		return c
+	}
+	b, err := os.ReadFile(r.CachePath)
+	if err != nil {
+		return c
+	}
+	if json.Unmarshal(b, &c) != nil {
+		return cacheFile{}
+	}
+	return c
+}
+
+// cached returns a fresh, still-valid cached endpoint. The endpoint is
+// re-validated: the cache file is on disk and may have been edited.
+func (r *Resolver) cached(urn string, now time.Time) (string, bool) {
+	e, ok := r.readCache().Entries[urn]
+	if !ok || e.Registry != r.BaseURL || e.FetchedAt.IsZero() {
+		return "", false
+	}
+	if age := now.Sub(e.FetchedAt); age < 0 || age >= r.TTL {
+		return "", false
+	}
+	if r.validate(e.Endpoint) != nil {
+		return "", false
+	}
+	return e.Endpoint, true
+}
+
+// store caches the entry. A failed write is ignored: the next run asks the
+// registry again.
+func (r *Resolver) store(urn, endpoint string, now time.Time) {
+	if r.CachePath == "" {
+		return
+	}
+	c := r.readCache()
+	if c.Entries == nil {
+		c.Entries = map[string]cacheEntry{}
+	}
+	c.Entries[urn] = cacheEntry{Endpoint: endpoint, Registry: r.BaseURL, FetchedAt: now}
+	r.writeCache(c)
+}
+
+// Forget drops urn's cached endpoint, so the next Endpoint call asks the
+// registry again. Callers use it when the endpoint they were given failed.
+func (r *Resolver) Forget(urn string) {
+	if r.CachePath == "" {
+		return
+	}
+	c := r.readCache()
+	if _, ok := c.Entries[urn]; !ok {
+		return
+	}
+	delete(c.Entries, urn)
+	r.writeCache(c)
+}
+
+// writeCache writes c atomically (temp + rename); a failed write is ignored.
+func (r *Resolver) writeCache(c cacheFile) {
+	b, err := json.Marshal(c)
+	if err != nil {
+		return
+	}
+	dir := filepath.Dir(r.CachePath)
+	if os.MkdirAll(dir, 0o700) != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(dir, ".registry-cache-*.json.tmp")
+	if err != nil {
+		return
+	}
+	name := tmp.Name()
+	defer func() { _ = os.Remove(name) }()
+	if _, err := tmp.Write(b); err != nil {
+		_ = tmp.Close()
+		return
+	}
+	if tmp.Close() != nil {
+		return
+	}
+	_ = os.Rename(name, r.CachePath)
+}

@@ -137,6 +137,7 @@ These go beyond the global defaults because this repo's release pipeline
   `devtunnel/embedcheck.go` is item 10.
 - `internal/blockproto` — the vendored block→host ready-ack (item 11) plus the
   entry-graph resolver it and `internal/validate` share (item 20).
+- `internal/registry` — `app search` endpoint via the registry.
 - `internal/credscan` — the packaged-credential WARNING (#464): scans what
   `pkgzip` shipped, prints `path:line` never the value. Read its doc comment
   before making it exclude, gate or refuse.

@@ -56,9 +56,9 @@ func validateEnumFlag(name, value string, allowed []string) error {
 // newAppListCmd is `civitai app list` — discover published Apps in the store.
 //
 // This is FILTER-based discovery (kind/category/sort + keyset cursor), NOT
-// keyword search: the backend store service exposes no free-text query, so there
-// is deliberately no `app search` command yet (it would duplicate `list`). When
-// text search lands, `app search <query>` is a trivial addition over SearchApps.
+// keyword search: the store endpoint exposes no free-text query. Free-text
+// search is `app search` (app_search.go), a different service — the apps
+// platform's app-search, whose endpoint is read from the registry.
 func newAppListCmd() *cobra.Command {
 	var kind, category, sort, cursor string
 	var limit int
@@ -69,8 +69,8 @@ func newAppListCmd() *cobra.Command {
 		Long: `List published Apps from the Civitai store via GET /api/v1/apps.
 
 This is filter-based discovery — filter by --kind / --category, order by --sort,
-and page with --cursor. There is no free-text search yet (the store service
-doesn't support it), so there is no ` + "`app search`" + ` command.
+and page with --cursor. The store endpoint has no free-text query; for search by
+name use ` + "`civitai app search <query>`" + `.
 
 Login is required (` + "`civitai login`" + `): the endpoint keys the visible catalog
 off your identity, so an anonymous call would see nothing. Pagination is keyset

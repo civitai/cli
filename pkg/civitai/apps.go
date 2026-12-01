@@ -96,10 +96,9 @@ type AppSearchResult struct {
 // back as `cursor` (it does NOT auto-page), mirroring SearchModels/SearchImages.
 //
 // This is filter-based discovery: the endpoint accepts no free-text `query` or
-// `slot` param (the store service supports neither). TODO(app search): when the
-// backend store service adds text search, a `civitai app search <query>` becomes
-// a trivial addition — set q.Set("query", …) here and add the command; the
-// transport/paging/auth path is unchanged.
+// `slot` param (the store service supports neither). Free-text search is a
+// separate service (the apps platform's app-search), which `civitai app search`
+// calls directly; it is not part of this SDK.
 func (c *Client) SearchApps(ctx context.Context, q url.Values) (*AppSearchResult, error) {
 	var res AppSearchResult
 	raw, err := c.getInto(ctx, "/api/v1/apps", q, &res)

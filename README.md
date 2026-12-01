@@ -1375,7 +1375,9 @@ it. `git` must be on `PATH`; that check runs only after the server has answered.
 ## Browse the App store
 
 `civitai app list` and `civitai app view <slug>` read the **public App store
-catalog** (`GET /api/v1/apps` and `GET /api/v1/apps/{slug}`).
+catalog** (`GET /api/v1/apps` and `GET /api/v1/apps/{slug}`). `civitai app search
+<query>` is the free-text search, through the apps platform's app-search service
+(see below).
 
 > 🔴 **These are not anonymous reads.** Unlike the model/image/article commands
 > in [Browse the public API](#browse-the-public-api), both **require a
@@ -1394,9 +1396,7 @@ civitai app view my-cool-app
 civitai app view my-cool-app --json
 ```
 
-- **Filter-based discovery, not search.** There is no free-text query — the store
-  service does not expose one, which is why there is no `civitai app search`.
-  Filter with `--kind` (`all`, `onsite`, `offsite`), `--category` (`generation`,
+- **`app list` is filter-based discovery, not search.** Filter with `--kind` (`all`, `onsite`, `offsite`), `--category` (`generation`,
   `games`, `utility`, `discovery`, `moderation`, `analytics`, `other`) and
   `--sort` (`top-rated`, `popular`, `newest`, `name`).
 - **Keyset cursor pagination**, not page numbers: the next cursor is printed
@@ -1408,6 +1408,31 @@ civitai app view my-cool-app --json
   CLI backs off and retries automatically.
 - `app view` reads the **store catalog**, which is *not* your deploy: see
   [deployed is not the same as listed in the store](https://developer.civitai.com/apps/guide/review-and-deploy).
+
+```bash
+civitai app search panorama
+civitai app search gen --kind onsite --limit 5
+civitai app search --category generation --json
+civitai app search panorama --verbose   # stderr: which endpoint, and from where
+```
+
+- **`app search` needs no login and sends no credential.** Every word of the
+  query must start a word of an app's name, slug, tagline or creator; SFW apps
+  only; `--limit` is 1–50.
+- **Its endpoint is discovered, not hard-coded.** The CLI reads the
+  `urn:apps.civitai.com:service/app-search@1` entry from the public registry
+  (`registry.civitai.com`, schema `urn:schema:apps.civitai.com:service@v1`),
+  reading the snapshot up to `live` and closing, bounded to 3s, and caches the
+  answer for 24h in `registry-cache.json` beside `config.yaml`. On **any**
+  failure — registry unreachable, slow, non-200, malformed, the service not
+  advertised — or when the advertised endpoint is not an `https` URL on
+  `civitai.com`, it uses `https://apps.civitai.com/search`; discovery never
+  fails the command. If the discovered (or cached) endpoint gives no HTTP answer
+  or a 5xx, its cache entry is dropped and the search is retried once at
+  `https://apps.civitai.com/search` (a 4xx is returned as is). Neither the
+  registry nor the search request follows a redirect to another host or from
+  `https` to `http`. `CIVITAI_REGISTRY_URL` points it at another registry and
+  `CIVITAI_NO_REGISTRY=1` turns it off ([Configuration](#configuration)).
 
 ## App metrics
 
@@ -1918,6 +1943,8 @@ page are about the human output only.
 | Submit endpoint | — | `CIVITAI_SUBMIT_PATH` | `/api/v1/blocks/submit-version` |
 | Skip the update check | — | `CIVITAI_NO_UPDATE_CHECK` | unset (the check runs) |
 | dev-tunnel SSH endpoint | — | `CIVITAI_DEV_TUNNEL_ENDPOINT` | `sish.civitai.com:2224` |
+| Registry for service discovery (`app search`) | — | `CIVITAI_REGISTRY_URL` | `https://registry.civitai.com` |
+| Turn service discovery off (use the built-in endpoint) | — | `CIVITAI_NO_REGISTRY` (`1`/`true`/…) | unset (discovery runs) |
 | Disable colour | — | `NO_COLOR` (any non-empty value), `CIVITAI_NO_COLOR` (**boolean only**: `1`/`true`/…) | unset |
 | Force colour | — | `CLICOLOR_FORCE` (non-empty, not `0`), `CIVITAI_COLOR` (**boolean only**: `1`/`true`/…) | unset |
 | ⚠️ dev-tunnel channel debug log — **debug only, not supported surface** | — | `CIVITAI_DEVTUNNEL_DEBUG` | unset (no debug output) |

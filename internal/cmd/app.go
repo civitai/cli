@@ -9,8 +9,9 @@ func newAppCmd() *cobra.Command {
 		Short: "Browse, author, and ship Civitai Apps",
 		Long: `Browse, author, and ship Civitai Apps.
 
-Browse the published App store with "civitai app list" (filter-based discovery)
-and inspect one App with "civitai app view <slug>".
+Browse the published App store with "civitai app list" (filter-based discovery),
+search it by name with "civitai app search <query>", and inspect one App with
+"civitai app view <slug>".
 
 An App is a sandboxed static web app served in an iframe. The platform
 owns the build and the runtime; the only mandatory file is block.manifest.json.
@@ -20,6 +21,7 @@ The typical authoring lifecycle is create -> validate -> submit.
 default to the page-elements template (web components, no UI framework).
 "--template page-money" is the React alternative.`,
 		Example: `  civitai app list
+  civitai app search panorama
   civitai app view my-block
   civitai app create my-block
   civitai app validate ./my-block
@@ -33,6 +35,7 @@ default to the page-elements template (web components, no UI framework).
   civitai app elements civitai-text-input`,
 	}
 	cmd.AddCommand(newAppListCmd())
+	cmd.AddCommand(newAppSearchCmd())
 	cmd.AddCommand(newAppViewCmd())
 	cmd.AddCommand(newAppCreateCmd())
 	cmd.AddCommand(newAppInitCmd())
