@@ -1,0 +1,235 @@
+package registry
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+const (
+	testURN      = "urn:apps.civitai.com:service/app-search@1"
+	testFallback = "https://fallback.example.invalid/search"
+	// liveEndpoint is deliberately NOT the fallback and NOT the production
+	// endpoint, so a resolver that hardcodes either cannot pass.
+	liveEndpoint = "https://search-7f3a.apps.civitai.com/search"
+)
+
+func upsert(urn, endpoint string) string {
+	return fmt.Sprintf("event: upsert\ndata: {\"entity\":{\"urn\":%q,\"schemas\":[%q],\"rev\":\"r1\",\"body\":{\"kind\":\"search\",\"endpoint\":%q}},\"cursor\":\"\"}\nid: \n\n",
+		urn, ServiceSchema, endpoint)
+}
+
+const liveEvent = "event: live\ndata: {\"cursor\":\"c1\"}\nid: c1\n\n"
+
+// server serves body as an SSE stream and counts requests. When hold is true it
+// keeps the stream open after writing body (a live registry never closes).
+func server(t *testing.T, status int, body string, hold bool) (*httptest.Server, *int32) {
+	t.Helper()
+	var n int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&n, 1)
+		if r.URL.Path != "/subscribe" {
+			t.Errorf("path = %q, want /subscribe", r.URL.Path)
+		}
+		if got := r.URL.Query().Get("schema"); got != ServiceSchema {
+			t.Errorf("schema = %q", got)
+		}
+		if got := r.URL.Query().Get("urn"); got != testURN {
+			t.Errorf("urn = %q", got)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		if hold {
+			<-r.Context().Done()
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &n
+}
+
+func resolver(t *testing.T, base string) *Resolver {
+	t.Helper()
+	t.Setenv(EnvDisable, "")
+	t.Setenv(EnvBaseURL, base)
+	r := New(filepath.Join(t.TempDir(), "registry-cache.json"))
+	r.Timeout = 2 * time.Second
+	return r
+}
+
+func TestEndpointHappyPathReadsSnapshotUpToLive(t *testing.T) {
+	// The stream stays open after live, as the real registry's does: the
+	// resolver must stop at live rather than wait for EOF.
+	body := ": keepalive\n\n" +
+		upsert("urn:apps.civitai.com:service/app-data@1", "https://apps.civitai.com/data/v1") +
+		upsert(testURN, liveEndpoint) + liveEvent
+	srv, n := server(t, 200, body, true)
+	r := resolver(t, srv.URL)
+	start := time.Now()
+	got := r.Endpoint(context.Background(), ServiceSchema, testURN, testFallback)
+	if got.URL != liveEndpoint || got.Source != SourceRegistry {
+		t.Fatalf("got %+v, want %s from registry", got, liveEndpoint)
+	}
+	if el := time.Since(start); el > time.Second {
+		t.Errorf("took %s: did not stop at live", el)
+	}
+	if *n != 1 {
+		t.Errorf("requests = %d, want 1", *n)
+	}
+}
+
+func TestEndpointFallsBack(t *testing.T) {
+	cases := []struct {
+		name, body string
+		status     int
+		hold       bool
+		reason     string
+	}{
+		{"timeout: no live ever", upsert(testURN, liveEndpoint), 200, true, "timed out"},
+		{"non-200", `{"error":"bad_request"}`, 400, false, "HTTP 400"},
+		{"missing entity", upsert("urn:apps.civitai.com:service/app-data@1", "https://apps.civitai.com/data/v1") + liveEvent, 200, false, "does not advertise"},
+		{"deleted after upsert", upsert(testURN, liveEndpoint) + "event: delete\ndata: {\"urn\":\"" + testURN + "\",\"cursor\":\"\"}\n\n" + liveEvent, 200, false, "does not advertise"},
+		{"non-https endpoint", upsert(testURN, "http://apps.civitai.com/search") + liveEvent, 200, false, "not https"},
+		{"foreign host", upsert(testURN, "https://apps.civitai.com.evil.example/search") + liveEvent, 200, false, "not on an allowed suffix"},
+		{"suffix without dot boundary", upsert(testURN, "https://notcivitai.com/search") + liveEvent, 200, false, "not on an allowed suffix"},
+		{"userinfo", upsert(testURN, "https://user@apps.civitai.com/search") + liveEvent, 200, false, "userinfo"},
+		{"malformed upsert", "event: upsert\ndata: {not json\n\n" + liveEvent, 200, false, "malformed"},
+		{"end before live", "event: end\ndata: {}\n\n", 200, false, "ended"},
+		{"error event", "event: error\ndata: {\"error\":\"x\"}\n\n", 200, false, "error event"},
+		{"closed before live", upsert(testURN, liveEndpoint), 200, false, "closed before live"},
+		{"empty endpoint", upsert(testURN, "") + liveEvent, 200, false, "no endpoint"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := server(t, tc.status, tc.body, tc.hold)
+			r := resolver(t, srv.URL)
+			r.Timeout = 300 * time.Millisecond
+			got := r.Endpoint(context.Background(), ServiceSchema, testURN, testFallback)
+			if got.URL != testFallback || got.Source != SourceFallback {
+				t.Fatalf("got %+v, want fallback", got)
+			}
+			if !strings.Contains(got.Reason, tc.reason) {
+				t.Errorf("reason %q does not name %q", got.Reason, tc.reason)
+			}
+			// A fallback is never cached.
+			if _, err := os.Stat(r.CachePath); !os.IsNotExist(err) {
+				t.Errorf("cache written on fallback (stat err %v)", err)
+			}
+		})
+	}
+}
+
+func TestEndpointUnreachableRegistryFallsBack(t *testing.T) {
+	r := resolver(t, "http://127.0.0.1:1")
+	got := r.Endpoint(context.Background(), ServiceSchema, testURN, testFallback)
+	if got.URL != testFallback || got.Source != SourceFallback || !strings.Contains(got.Reason, "unreachable") {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestEndpointDisabledMakesNoRequest(t *testing.T) {
+	srv, n := server(t, 200, upsert(testURN, liveEndpoint)+liveEvent, false)
+	r := resolver(t, srv.URL)
+	t.Setenv(EnvDisable, "1")
+	r = New(r.CachePath)
+	got := r.Endpoint(context.Background(), ServiceSchema, testURN, testFallback)
+	if got.URL != testFallback || got.Source != SourceFallback {
+		t.Fatalf("got %+v", got)
+	}
+	if *n != 0 {
+		t.Errorf("requests = %d, want 0 when disabled", *n)
+	}
+}
+
+func TestEndpointCacheHitAvoidsNetwork(t *testing.T) {
+	srv, n := server(t, 200, upsert(testURN, liveEndpoint)+liveEvent, false)
+	r := resolver(t, srv.URL)
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	r.Now = func() time.Time { return now }
+
+	if got := r.Endpoint(context.Background(), ServiceSchema, testURN, testFallback); got.Source != SourceRegistry {
+		t.Fatalf("first: %+v", got)
+	}
+	now = now.Add(23 * time.Hour)
+	got := r.Endpoint(context.Background(), ServiceSchema, testURN, testFallback)
+	if got.URL != liveEndpoint || got.Source != SourceCache {
+		t.Fatalf("second: %+v, want cache hit", got)
+	}
+	if *n != 1 {
+		t.Fatalf("requests = %d after a cache hit, want 1", *n)
+	}
+	// Past the TTL it asks again.
+	now = now.Add(2 * time.Hour)
+	if got := r.Endpoint(context.Background(), ServiceSchema, testURN, testFallback); got.Source != SourceRegistry {
+		t.Fatalf("after TTL: %+v", got)
+	}
+	if *n != 2 {
+		t.Errorf("requests = %d after TTL, want 2", *n)
+	}
+}
+
+func TestEndpointCacheIsKeyedByRegistry(t *testing.T) {
+	srv, n := server(t, 200, upsert(testURN, liveEndpoint)+liveEvent, false)
+	r := resolver(t, srv.URL)
+	if got := r.Endpoint(context.Background(), ServiceSchema, testURN, testFallback); got.Source != SourceRegistry {
+		t.Fatalf("first: %+v", got)
+	}
+	r.BaseURL = "http://127.0.0.1:1"
+	got := r.Endpoint(context.Background(), ServiceSchema, testURN, testFallback)
+	if got.Source != SourceFallback {
+		t.Fatalf("another registry served the first one's cached answer: %+v", got)
+	}
+	if *n != 1 {
+		t.Errorf("requests = %d", *n)
+	}
+}
+
+func TestEndpointTamperedCacheIsRevalidated(t *testing.T) {
+	srv, n := server(t, 200, upsert(testURN, liveEndpoint)+liveEvent, false)
+	r := resolver(t, srv.URL)
+	now := time.Now()
+	evil := fmt.Sprintf(`{"entries":{%q:{"endpoint":"https://evil.example/search","registry":%q,"fetched_at":%q}}}`,
+		testURN, r.BaseURL, now.Format(time.RFC3339Nano))
+	if err := os.WriteFile(r.CachePath, []byte(evil), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := r.Endpoint(context.Background(), ServiceSchema, testURN, testFallback)
+	if got.URL != liveEndpoint || got.Source != SourceRegistry {
+		t.Fatalf("got %+v: a foreign cached endpoint was used", got)
+	}
+	if *n != 1 {
+		t.Errorf("requests = %d", *n)
+	}
+}
+
+func TestValidateHostSuffix(t *testing.T) {
+	r := New("")
+	for ep, ok := range map[string]bool{
+		"https://apps.civitai.com/search":       true,
+		"https://civitai.com/x":                 true,
+		"https://APPS.CIVITAI.COM/search":       true,
+		"https://apps.civitai.com:8443/search":  true,
+		"https://civitai.com.evil.example/x":    false,
+		"https://evilcivitai.com/x":             false,
+		"http://apps.civitai.com/search":        false,
+		"//apps.civitai.com/search":             false,
+		"https://u:p@apps.civitai.com/search":   false,
+		"https:///search":                       false,
+		"javascript:alert(1)":                   false,
+		"https://apps.civitai.com.:443/search?": false,
+	} {
+		if err := r.validate(ep); (err == nil) != ok {
+			t.Errorf("validate(%q) err=%v, want ok=%v", ep, err, ok)
+		}
+	}
+}

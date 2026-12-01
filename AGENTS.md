@@ -137,6 +137,11 @@ These go beyond the global defaults because this repo's release pipeline
   `devtunnel/embedcheck.go` is item 10.
 - `internal/blockproto` — the vendored block→host ready-ack (item 11) plus the
   entry-graph resolver it and `internal/validate` share (item 20).
+- `internal/registry` — reads a service's endpoint from the public Civitai
+  registry (`app search` is its one consumer): snapshot to `live`, 3s bound, 24h
+  disk cache, https + `civitai.com`-suffix allowlist, and the caller's fallback
+  URL on any failure. It does not import `config`; the caller passes the cache
+  path.
 - `internal/credscan` — the packaged-credential WARNING (#464): scans what
   `pkgzip` shipped, prints `path:line` never the value. Read its doc comment
   before making it exclude, gate or refuse.

@@ -583,6 +583,8 @@ var tabwriterRenderers = map[string]tabwriterRenderer{
 			"bad timestamp through verbatim)"},
 	"printAppList": {"apps.go", gateSingle,
 		"`app list` rows: name, slug, kind, category and the creator chip (appCardAuthor)"},
+	"printAppSearch": {"app_search.go", gateSingle,
+		"`app search` rows: name, slug, kind, category and creator — all app-search service text"},
 	"printImageList": {"images.go", gateSingle,
 		"`images search` rows: uploader, base model, rating and URL — the surface #569 fixed"},
 	"newUsersGetCmd": {"users.go", gateSingle,
