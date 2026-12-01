@@ -2,10 +2,12 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -22,7 +24,16 @@ type appSearchRig struct {
 	searches []string // Host + RequestURI of every search request
 	authSeen []string
 	registry int
+	// searchFail, keyed by search Host, is how that host answers instead of
+	// the hit list: an HTTP status, or failAbort to drop the connection with
+	// no HTTP answer. redirectTo, keyed by search Host + path, makes that
+	// request 302 there.
+	searchFail map[string]int
+	redirectTo map[string]string
+	cachePath  string
 }
+
+const failAbort = -1
 
 const (
 	rigRegistryHost = "registry-rig.civitai.com"
@@ -33,7 +44,7 @@ const (
 
 func newAppSearchRig(t *testing.T, advertised string) *appSearchRig {
 	t.Helper()
-	rig := &appSearchRig{}
+	rig := &appSearchRig{searchFail: map[string]int{}, redirectTo: map[string]string{}}
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rig.mu.Lock()
 		defer rig.mu.Unlock()
@@ -47,6 +58,18 @@ func newAppSearchRig(t *testing.T, advertised string) *appSearchRig {
 		default:
 			rig.searches = append(rig.searches, r.Host+r.URL.RequestURI())
 			rig.authSeen = append(rig.authSeen, r.Header.Get("Authorization"))
+			if loc, ok := rig.redirectTo[r.Host+r.URL.Path]; ok {
+				http.Redirect(w, r, loc, http.StatusFound)
+				return
+			}
+			switch code := rig.searchFail[r.Host]; code {
+			case 0:
+			case failAbort:
+				panic(http.ErrAbortHandler)
+			default:
+				w.WriteHeader(code)
+				return
+			}
 			_, _ = w.Write([]byte(`{"results":[{"urn":"urn:apps.civitai.com:app/pano","slug":"pano","name":"Panorama","kind":"onsite","category":"generation","creator":"zed"}]}`))
 		}
 	}))
@@ -60,20 +83,22 @@ func newAppSearchRig(t *testing.T, advertised string) *appSearchRig {
 	tr.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, network, addr)
 	}
-	client = &http.Client{Transport: tr}
 
 	cachePath := filepath.Join(t.TempDir(), registryCacheName)
-	origR, origC := newAppSearchResolver, appSearchHTTPClient
-	t.Cleanup(func() { newAppSearchResolver, appSearchHTTPClient = origR, origC })
+	rig.cachePath = cachePath
+	origR, origT := newAppSearchResolver, appSearchTransport
+	t.Cleanup(func() { newAppSearchResolver, appSearchTransport = origR, origT })
 	t.Setenv(registry.EnvBaseURL, "https://"+rigRegistryHost)
 	t.Setenv(registry.EnvDisable, "")
 	t.Setenv("CIVITAI_TOKEN", "tok-must-not-leak")
 	newAppSearchResolver = func() *registry.Resolver {
 		r := registry.New(cachePath)
-		r.HTTPClient = client
+		// Only the transport is swapped: the production client (and its
+		// redirect policy) stays.
+		r.HTTPClient.Transport = tr
 		return r
 	}
-	appSearchHTTPClient = func() *http.Client { return client }
+	appSearchTransport = tr
 	return rig
 }
 
@@ -201,5 +226,110 @@ func TestAppSearchVerboseSanitizesTheEndpoint(t *testing.T) {
 	}
 	if strings.ContainsRune(errOut, '\u202e') {
 		t.Errorf("a bidi override from the registry reached the terminal:\n%q", errOut)
+	}
+}
+
+// cachedURNs lists the URNs in the rig's registry cache file.
+func (rig *appSearchRig) cachedURNs(t *testing.T) []string {
+	t.Helper()
+	b, err := os.ReadFile(rig.cachePath)
+	if err != nil {
+		t.Fatalf("read cache: %v", err)
+	}
+	var c struct {
+		Entries map[string]json.RawMessage `json:"entries"`
+	}
+	if err := json.Unmarshal(b, &c); err != nil {
+		t.Fatalf("parse cache: %v", err)
+	}
+	var out []string
+	for k := range c.Entries {
+		out = append(out, k)
+	}
+	return out
+}
+
+// TestAppSearchDownEndpointRetriesAtFallback: a discovered endpoint that
+// answers 5xx, or no HTTP answer at all, is retried ONCE at the fallback, and
+// its cache entry is dropped so the next run asks the registry again.
+func TestAppSearchDownEndpointRetriesAtFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fail int
+	}{{"503", http.StatusServiceUnavailable}, {"500", http.StatusInternalServerError}, {"connection dropped", failAbort}} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newAppSearchRig(t, "https://"+rigSearchHost+"/search")
+			rig.searchFail[rigSearchHost] = tc.fail
+			out, errOut, err := run(t, "app", "search", "pano", "--verbose")
+			if err != nil {
+				t.Fatalf("app search must succeed via the fallback: %v\n%s", err, errOut)
+			}
+			if len(rig.searches) != 2 ||
+				!strings.HasPrefix(rig.searches[0], rigSearchHost+"/search?") ||
+				!strings.HasPrefix(rig.searches[1], "apps.civitai.com/search?q=pano") {
+				t.Errorf("searches = %v, want the discovered host then the fallback", rig.searches)
+			}
+			if !strings.Contains(out, "Panorama") {
+				t.Errorf("output missing the fallback's hit:\n%s", out)
+			}
+			if got := rig.cachedURNs(t); len(got) != 0 {
+				t.Errorf("cache still holds %v after the endpoint failed", got)
+			}
+		})
+	}
+}
+
+// TestAppSearchClientErrorIsNotRetried is the control for the fallback retry:
+// a 4xx from the discovered endpoint is the service's real answer, so the
+// command fails, makes no second request, and keeps the cache entry.
+func TestAppSearchClientErrorIsNotRetried(t *testing.T) {
+	rig := newAppSearchRig(t, "https://"+rigSearchHost+"/search")
+	rig.searchFail[rigSearchHost] = http.StatusBadRequest
+	_, _, err := run(t, "app", "search", "pano")
+	if err == nil || !strings.Contains(err.Error(), "HTTP 400") {
+		t.Fatalf("err = %v, want the service's HTTP 400", err)
+	}
+	if len(rig.searches) != 1 {
+		t.Errorf("searches = %v, want exactly the one to the discovered host", rig.searches)
+	}
+	if got := rig.cachedURNs(t); len(got) != 1 || got[0] != appSearchURN {
+		t.Errorf("cache = %v, want the %s entry kept", got, appSearchURN)
+	}
+}
+
+// TestAppSearchRefusesCrossHostRedirect: the search client does not follow a
+// redirect off the discovered host (the rig routes EVERY host to one server,
+// so a followed redirect would show up as a search on the foreign host).
+func TestAppSearchRefusesCrossHostRedirect(t *testing.T) {
+	rig := newAppSearchRig(t, "https://"+rigSearchHost+"/search")
+	rig.redirectTo[rigSearchHost+"/search"] = "https://redirect-target.civitai.com/search"
+	_, errOut, err := run(t, "app", "search", "pano", "--verbose")
+	if err != nil {
+		t.Fatalf("app search: %v\n%s", err, errOut)
+	}
+	for _, s := range rig.searches {
+		if strings.HasPrefix(s, "redirect-target.civitai.com") {
+			t.Errorf("followed a cross-host redirect: searches = %v", rig.searches)
+		}
+	}
+	if !strings.Contains(errOut, "cross-host redirect") {
+		t.Errorf("--verbose did not name the refused redirect:\n%s", errOut)
+	}
+}
+
+// TestAppSearchFollowsSameHostRedirect is the positive control for the redirect
+// policy: a same-host redirect is followed, with no fallback.
+func TestAppSearchFollowsSameHostRedirect(t *testing.T) {
+	rig := newAppSearchRig(t, "https://"+rigSearchHost+"/old")
+	rig.redirectTo[rigSearchHost+"/old"] = "https://" + rigSearchHost + "/search"
+	out, errOut, err := run(t, "app", "search", "pano", "--verbose")
+	if err != nil {
+		t.Fatalf("app search: %v\n%s", err, errOut)
+	}
+	if len(rig.searches) != 2 || !strings.HasPrefix(rig.searches[1], rigSearchHost+"/search") {
+		t.Errorf("searches = %v, want /old then the same-host /search", rig.searches)
+	}
+	if strings.Contains(errOut, "retrying") || !strings.Contains(out, "Panorama") {
+		t.Errorf("same-host redirect not followed:\nstdout=%s\nstderr=%s", out, errOut)
 	}
 }

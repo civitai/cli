@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -40,9 +41,10 @@ var appSearchKinds = []string{appKindOnsite, appKindOffsite}
 // registryCacheName is the resolver's on-disk cache, a sibling of config.yaml.
 const registryCacheName = "registry-cache.json"
 
-// newAppSearchResolver and appSearchHTTPClient are seams: tests point them at
+// newAppSearchResolver and appSearchTransport are seams: tests point them at
 // local servers. Production uses the config dir for the cache and the default
-// HTTP client.
+// transport. The search client is always registry.NewHTTPClient, so its
+// redirect policy (same host, no https->http) holds under test too.
 var (
 	newAppSearchResolver = func() *registry.Resolver {
 		cachePath := ""
@@ -51,7 +53,7 @@ var (
 		}
 		return registry.New(cachePath)
 	}
-	appSearchHTTPClient = func() *http.Client { return http.DefaultClient }
+	appSearchTransport http.RoundTripper
 )
 
 type appSearchHit struct {
@@ -90,7 +92,9 @@ The search service's endpoint is DISCOVERED from the public Civitai registry
 (registry.civitai.com, service ` + appSearchURN + `) and cached
 for 24h. Discovery is bounded (3s) and never fails the command: on any failure,
 or when the advertised endpoint is not an https civitai.com URL, it uses
-` + appSearchFallbackURL + `. --verbose prints which endpoint was used and why.
+` + appSearchFallbackURL + `. If the discovered endpoint gives no HTTP answer or
+a 5xx, the search is retried once there. --verbose prints which endpoint was
+used and why.
 
 Environment: CIVITAI_REGISTRY_URL points discovery at another registry;
 CIVITAI_NO_REGISTRY=1 turns discovery off.`,
@@ -113,7 +117,8 @@ CIVITAI_NO_REGISTRY=1 turns discovery off.`,
 			jsonOut, _ := cmd.Flags().GetBool("json")
 			ctx := context.Background()
 
-			res := newAppSearchResolver().Endpoint(ctx, registry.ServiceSchema, appSearchURN, appSearchFallbackURL)
+			resolver := newAppSearchResolver()
+			res := resolver.Endpoint(ctx, registry.ServiceSchema, appSearchURN, appSearchFallbackURL)
 			if verbose {
 				line := fmt.Sprintf("app-search endpoint: %s (source: %s", safeTermSingle(res.URL), res.Source)
 				if res.Reason != "" {
@@ -122,20 +127,35 @@ CIVITAI_NO_REGISTRY=1 turns discovery off.`,
 				fmt.Fprintln(cmd.ErrOrStderr(), line+")")
 			}
 
-			u, err := url.Parse(res.URL)
-			if err != nil {
-				return fmt.Errorf("app search endpoint %q: %v", res.URL, err)
+			search := func(endpoint string) ([]byte, error) {
+				u, err := url.Parse(endpoint)
+				if err != nil {
+					return nil, fmt.Errorf("app search endpoint %q: %v", endpoint, err)
+				}
+				q := u.Query()
+				addIfSet(q, "q", strings.TrimSpace(strings.Join(args, " ")))
+				addIfSet(q, "kind", kind)
+				addIfSet(q, "category", category)
+				addIfPositive(q, "limit", limit)
+				u.RawQuery = q.Encode()
+				sctx, cancel := context.WithTimeout(ctx, appSearchTimeout)
+				defer cancel()
+				return appSearchGet(sctx, u.String())
 			}
-			q := u.Query()
-			addIfSet(q, "q", strings.TrimSpace(strings.Join(args, " ")))
-			addIfSet(q, "kind", kind)
-			addIfSet(q, "category", category)
-			addIfPositive(q, "limit", limit)
-			u.RawQuery = q.Encode()
 
-			sctx, cancel := context.WithTimeout(ctx, appSearchTimeout)
-			defer cancel()
-			raw, err := appSearchGet(sctx, u.String())
+			raw, err := search(res.URL)
+			// A discovered (or cached) endpoint that is down — no HTTP answer,
+			// or a 5xx — is not trusted again: its cache entry is dropped and
+			// the request is retried ONCE at the fallback. A 4xx is the
+			// service's real answer and is returned as is.
+			if err != nil && res.URL != appSearchFallbackURL && appSearchEndpointDown(err) {
+				resolver.Forget(appSearchURN)
+				if verbose {
+					fmt.Fprintf(cmd.ErrOrStderr(), "app-search endpoint %s failed (%s); retrying at %s\n",
+						safeTermSingle(res.URL), safeTermSingle(err.Error()), appSearchFallbackURL)
+				}
+				raw, err = search(appSearchFallbackURL)
+			}
 			if err != nil {
 				return err
 			}
@@ -158,6 +178,29 @@ CIVITAI_NO_REGISTRY=1 turns discovery off.`,
 	return cmd
 }
 
+// appSearchStatusError is a non-200 answer from the search service.
+type appSearchStatusError struct{ status int }
+
+func (e *appSearchStatusError) Error() string { return fmt.Sprintf("app search: HTTP %d", e.status) }
+
+// appSearchTransportError is a search request that got no HTTP answer
+// (connection, TLS, timeout, refused redirect).
+type appSearchTransportError struct{ err error }
+
+func (e *appSearchTransportError) Error() string { return fmt.Sprintf("app search: %v", e.err) }
+func (e *appSearchTransportError) Unwrap() error { return e.err }
+
+// appSearchEndpointDown reports whether err says the endpoint itself is
+// failing (no HTTP answer, or a 5xx), as opposed to answering the request.
+func appSearchEndpointDown(err error) bool {
+	var te *appSearchTransportError
+	if errors.As(err, &te) {
+		return true
+	}
+	var se *appSearchStatusError
+	return errors.As(err, &se) && se.status >= 500
+}
+
 // appSearchGet GETs the search URL without any credential: the service is
 // anonymous, and the URL may have come from the registry.
 func appSearchGet(ctx context.Context, u string) ([]byte, error) {
@@ -166,17 +209,17 @@ func appSearchGet(ctx context.Context, u string) ([]byte, error) {
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	resp, err := appSearchHTTPClient().Do(req)
+	resp, err := registry.NewHTTPClient(appSearchTransport).Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("app search: %v", err)
+		return nil, &appSearchTransportError{err: err}
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, appSearchMaxBody))
 	if err != nil {
-		return nil, fmt.Errorf("app search: reading the response: %v", err)
+		return nil, &appSearchTransportError{err: fmt.Errorf("reading the response: %v", err)}
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("app search: HTTP %d", resp.StatusCode)
+		return nil, &appSearchStatusError{status: resp.StatusCode}
 	}
 	return body, nil
 }

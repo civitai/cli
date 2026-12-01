@@ -108,6 +108,7 @@ func TestEndpointFallsBack(t *testing.T) {
 		{"error event", "event: error\ndata: {\"error\":\"x\"}\n\n", 200, false, "error event"},
 		{"closed before live", upsert(testURN, liveEndpoint), 200, false, "closed before live"},
 		{"empty endpoint", upsert(testURN, "") + liveEvent, 200, false, "no endpoint"},
+		{"right URN without the service schema", fmt.Sprintf("event: upsert\ndata: {\"entity\":{\"urn\":%q,\"schemas\":[\"urn:schema:apps.civitai.com:other@v1\"],\"body\":{\"endpoint\":%q}}}\n\n", testURN, liveEndpoint) + liveEvent, 200, false, "does not carry schema"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -231,5 +232,136 @@ func TestValidateHostSuffix(t *testing.T) {
 		if err := r.validate(ep); (err == nil) != ok {
 			t.Errorf("validate(%q) err=%v, want ok=%v", ep, err, ok)
 		}
+	}
+}
+
+// TestEndpointFutureCacheEntryIsRejected: a fetched_at in the future (clock
+// skew, or a hand-edited file) would otherwise be trusted for TTL + skew; it is
+// treated as no entry and the registry is asked.
+func TestEndpointFutureCacheEntryIsRejected(t *testing.T) {
+	srv, n := server(t, 200, upsert(testURN, liveEndpoint)+liveEvent, false)
+	r := resolver(t, srv.URL)
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	r.Now = func() time.Time { return now }
+	// A valid allowlisted endpoint, distinct from what the registry says, so
+	// only the fetched_at check can reject it.
+	const cachedEP = "https://cached-91c2.apps.civitai.com/search"
+	entry := fmt.Sprintf(`{"entries":{%q:{"endpoint":%q,"registry":%q,"fetched_at":%q}}}`,
+		testURN, cachedEP, r.BaseURL, now.Add(time.Hour).Format(time.RFC3339Nano))
+	if err := os.WriteFile(r.CachePath, []byte(entry), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := r.Endpoint(context.Background(), ServiceSchema, testURN, testFallback)
+	if got.URL != liveEndpoint || got.Source != SourceRegistry {
+		t.Fatalf("got %+v: a future-dated cache entry was used", got)
+	}
+	if *n != 1 {
+		t.Errorf("requests = %d, want 1", *n)
+	}
+	// Control: the same entry dated 1h in the PAST is served from the cache.
+	entry = strings.Replace(entry, now.Add(time.Hour).Format(time.RFC3339Nano), now.Add(-time.Hour).Format(time.RFC3339Nano), 1)
+	if err := os.WriteFile(r.CachePath, []byte(entry), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.Endpoint(context.Background(), ServiceSchema, testURN, testFallback); got.URL != cachedEP || got.Source != SourceCache {
+		t.Fatalf("control: got %+v, want the past-dated entry from cache", got)
+	}
+}
+
+// TestForgetDropsOnlyThatURN: Forget removes the URN's entry and keeps others.
+func TestForgetDropsOnlyThatURN(t *testing.T) {
+	srv, n := server(t, 200, upsert(testURN, liveEndpoint)+liveEvent, false)
+	r := resolver(t, srv.URL)
+	now := time.Now()
+	r.store("urn:other", "https://other.civitai.com/x", now)
+	if got := r.Endpoint(context.Background(), ServiceSchema, testURN, testFallback); got.Source != SourceRegistry {
+		t.Fatalf("first: %+v", got)
+	}
+	r.Forget(testURN)
+	c := r.readCache()
+	if _, ok := c.Entries[testURN]; ok {
+		t.Errorf("Forget left %s in the cache", testURN)
+	}
+	if _, ok := c.Entries["urn:other"]; !ok {
+		t.Errorf("Forget dropped an unrelated entry: %+v", c.Entries)
+	}
+	if got := r.Endpoint(context.Background(), ServiceSchema, testURN, testFallback); got.Source != SourceRegistry || *n != 2 {
+		t.Errorf("after Forget: %+v requests=%d, want a fresh registry read", got, *n)
+	}
+}
+
+// TestRegistryRefusesCrossHostRedirect: the resolver's production client does
+// not follow the registry off its own host. The control (same-host redirect)
+// shows redirects are followed at all.
+func TestRegistryRefusesCrossHostRedirect(t *testing.T) {
+	var foreign int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&foreign, 1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(upsert(testURN, liveEndpoint) + liveEvent))
+	}))
+	t.Cleanup(other.Close)
+	// other listens on 127.0.0.1 too; "localhost" makes it a different host.
+	otherURL := strings.Replace(other.URL, "127.0.0.1", "localhost", 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/subscribe":
+			http.Redirect(w, r, otherURL+"/subscribe?"+r.URL.RawQuery, http.StatusFound)
+		case "/same/subscribe":
+			http.Redirect(w, r, "/subscribe2?"+r.URL.RawQuery, http.StatusFound)
+		case "/subscribe2":
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte(upsert(testURN, liveEndpoint) + liveEvent))
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	r := resolver(t, srv.URL)
+	got := r.Endpoint(context.Background(), ServiceSchema, testURN, testFallback)
+	if got.Source != SourceFallback || !strings.Contains(got.Reason, "cross-host redirect") {
+		t.Errorf("got %+v, want fallback naming the refused cross-host redirect", got)
+	}
+	if foreign != 0 {
+		t.Errorf("the foreign host was reached %d times", foreign)
+	}
+
+	r = resolver(t, srv.URL+"/same")
+	if got := r.Endpoint(context.Background(), ServiceSchema, testURN, testFallback); got.URL != liveEndpoint || got.Source != SourceRegistry {
+		t.Errorf("control: same-host redirect not followed: %+v", got)
+	}
+}
+
+func TestCheckRedirect(t *testing.T) {
+	mk := func(u string) *http.Request {
+		req, err := http.NewRequest(http.MethodGet, u, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return req
+	}
+	from := []*http.Request{mk("https://registry.civitai.com/subscribe")}
+	for target, want := range map[string]string{
+		"https://registry.civitai.com/other":  "",
+		"https://REGISTRY.civitai.com/other":  "",
+		"http://registry.civitai.com/other":   "https to http",
+		"https://evil.example/subscribe":      "cross-host",
+		"https://registry.civitai.com:8443/x": "cross-host",
+		"https://apps.civitai.com/subscribe":  "cross-host",
+	} {
+		err := CheckRedirect(mk(target), from)
+		if want == "" {
+			if err != nil {
+				t.Errorf("%s: refused (%v), want followed", target, err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: err=%v, want %q", target, err, want)
+		}
+	}
+	many := make([]*http.Request, 10)
+	for i := range many {
+		many[i] = from[0]
+	}
+	if err := CheckRedirect(mk("https://registry.civitai.com/x"), many); err == nil {
+		t.Error("an 11th hop was followed")
 	}
 }

@@ -1427,7 +1427,11 @@ civitai app search panorama --verbose   # stderr: which endpoint, and from where
   failure — registry unreachable, slow, non-200, malformed, the service not
   advertised — or when the advertised endpoint is not an `https` URL on
   `civitai.com`, it uses `https://apps.civitai.com/search`; discovery never
-  fails the command. `CIVITAI_REGISTRY_URL` points it at another registry and
+  fails the command. If the discovered (or cached) endpoint gives no HTTP answer
+  or a 5xx, its cache entry is dropped and the search is retried once at
+  `https://apps.civitai.com/search` (a 4xx is returned as is). Neither the
+  registry nor the search request follows a redirect to another host or from
+  `https` to `http`. `CIVITAI_REGISTRY_URL` points it at another registry and
   `CIVITAI_NO_REGISTRY=1` turns it off ([Configuration](#configuration)).
 
 ## App metrics

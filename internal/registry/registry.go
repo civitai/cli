@@ -41,8 +41,9 @@ const DefaultBaseURL = "https://registry.civitai.com"
 // EnvBaseURL overrides the registry base URL.
 const EnvBaseURL = "CIVITAI_REGISTRY_URL"
 
-// EnvDisable, set to anything but "", "0" or "false", turns discovery off: the
-// fallback URL is used and no registry request is made.
+// EnvDisable, set to anything but "", "0", "false", "no" or "off" (case- and
+// space-insensitive), turns discovery off: the fallback URL is used and no
+// registry request is made.
 const EnvDisable = "CIVITAI_NO_REGISTRY"
 
 // ServiceSchema is the schema the apps platform advertises its services under.
@@ -102,7 +103,7 @@ func New(cachePath string) *Resolver {
 	}
 	return &Resolver{
 		BaseURL:             base,
-		HTTPClient:          http.DefaultClient,
+		HTTPClient:          NewHTTPClient(nil),
 		Timeout:             DefaultTimeout,
 		TTL:                 DefaultTTL,
 		CachePath:           cachePath,
@@ -110,6 +111,34 @@ func New(cachePath string) *Resolver {
 		Disabled:            envTruthy(os.Getenv(EnvDisable)),
 		Now:                 time.Now,
 	}
+}
+
+// NewHTTPClient returns a client over transport (nil: the default transport)
+// that refuses any redirect off the original request's host or from https to
+// http. A registry, or an endpoint it advertised, must not be able to bounce
+// the CLI to a host the allowlist never checked.
+func NewHTTPClient(transport http.RoundTripper) *http.Client {
+	return &http.Client{Transport: transport, CheckRedirect: CheckRedirect}
+}
+
+// CheckRedirect is the redirect policy of NewHTTPClient: at most 10 hops, each
+// on the original request's host (case-insensitive, port included), and never
+// from https to http.
+func CheckRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) == 0 {
+		return nil
+	}
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	first, prev := via[0].URL, via[len(via)-1].URL
+	if !strings.EqualFold(req.URL.Host, first.Host) {
+		return fmt.Errorf("refusing cross-host redirect from %s to %s", first.Host, req.URL.Host)
+	}
+	if prev.Scheme == "https" && req.URL.Scheme != "https" {
+		return fmt.Errorf("refusing redirect from https to %s", req.URL.Scheme)
+	}
+	return nil
 }
 
 func envTruthy(v string) bool {
@@ -213,7 +242,7 @@ func (r *Resolver) fetch(ctx context.Context, schema, urn string) (string, error
 	req.Header.Set("Accept", "text/event-stream")
 	client := r.HTTPClient
 	if client == nil {
-		client = http.DefaultClient
+		client = NewHTTPClient(nil)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -360,8 +389,8 @@ func (r *Resolver) cached(urn string, now time.Time) (string, bool) {
 	return e.Endpoint, true
 }
 
-// store writes the entry atomically (temp + rename). A failed write is ignored:
-// the next run asks the registry again.
+// store caches the entry. A failed write is ignored: the next run asks the
+// registry again.
 func (r *Resolver) store(urn, endpoint string, now time.Time) {
 	if r.CachePath == "" {
 		return
@@ -371,6 +400,25 @@ func (r *Resolver) store(urn, endpoint string, now time.Time) {
 		c.Entries = map[string]cacheEntry{}
 	}
 	c.Entries[urn] = cacheEntry{Endpoint: endpoint, Registry: r.BaseURL, FetchedAt: now}
+	r.writeCache(c)
+}
+
+// Forget drops urn's cached endpoint, so the next Endpoint call asks the
+// registry again. Callers use it when the endpoint they were given failed.
+func (r *Resolver) Forget(urn string) {
+	if r.CachePath == "" {
+		return
+	}
+	c := r.readCache()
+	if _, ok := c.Entries[urn]; !ok {
+		return
+	}
+	delete(c.Entries, urn)
+	r.writeCache(c)
+}
+
+// writeCache writes c atomically (temp + rename); a failed write is ignored.
+func (r *Resolver) writeCache(c cacheFile) {
 	b, err := json.Marshal(c)
 	if err != nil {
 		return
