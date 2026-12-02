@@ -2,10 +2,14 @@ package cmd
 
 import (
 	"encoding/binary"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/civitai/cli/internal/appapi"
+	"github.com/civitai/cli/pkg/civitai"
 )
 
 func writeMP4(t *testing.T, size int) string {
@@ -51,5 +55,41 @@ func TestLoadAndValidateImageCoverVideo(t *testing.T) {
 	// At the cap exactly: accepted.
 	if _, _, err := loadAndValidateImage(kindCover, writeMP4(t, 8*1024*1024)); err != nil {
 		t.Fatalf("cover video at the cap refused: %v", err)
+	}
+}
+
+// A cover video's dimensions are measured server-side, never locally, so a
+// refusal must not print the zero width/height the CLI never read: "0×0 px"
+// reads as a corrupt file while the server names real dimensions.
+func TestAttachRejectionAdviceForACoverVideoShowsNoDimensions(t *testing.T) {
+	info := appapi.ImageInfo{MimeType: "video/mp4"}
+	bad := civitai.Tag(civitai.ErrBadRequest, errors.New("cover video is 12.3s long (max 10s)"))
+	got := attachRejectionAdvice(bad, kindCover, "cover.mp4", 3*1024*1024, info).Error()
+	if !strings.Contains(got, "what was sent: cover.mp4 — 3.0 MiB on disk, video/mp4\n") {
+		t.Errorf("advice line for a video:\n%s", got)
+	}
+	if strings.Contains(got, "px") {
+		t.Errorf("advice for a video names pixel dimensions it never measured:\n%s", got)
+	}
+	// Positive control: an image still shows its measured dimensions.
+	img := attachRejectionAdvice(bad, kindCover, "cover.png", 10, appapi.ImageInfo{Width: 1600, Height: 900, MimeType: "image/png"}).Error()
+	if !strings.Contains(img, "1600×900 px") {
+		t.Errorf("advice for an image lost its dimensions:\n%s", img)
+	}
+}
+
+// The group help and set-cover's help both state the cover-video cap the local
+// check enforces (8.0 MiB), so neither reads as refusing a video cover.
+func TestListingHelpStatesTheCoverVideoCap(t *testing.T) {
+	nodes := listingHelpNodes(t)
+	want := "short " + coverVideoFormats + " video, at most " + humanBytes(int64(maxCoverVideoBytes))
+	for _, name := range []string{"", "set-cover"} {
+		c := nodes[name]
+		if c == nil {
+			t.Fatalf("no `app listing %s` command", name)
+		}
+		if !strings.Contains(strings.Join(strings.Fields(c.Short+" "+c.Long), " "), want) {
+			t.Errorf("`app listing %s` help does not state %q", name, want)
+		}
 	}
 }
