@@ -33,9 +33,10 @@ package validate
 //
 // SCOPE. This is a presence check, not a freshness check: verifying a lockfile is
 // actually IN SYNC with package.json requires running the package manager, which
-// `validate` deliberately does not do. `npm ci` / `--frozen-lockfile` still catch
-// a stale lockfile server-side (loudly, which is the point of removing the
-// fallback).
+// THIS PACKAGE deliberately does not do. That check lives in internal/buildcheck,
+// which `app validate` and `app submit` run after this one passes (it runs the
+// recipe's own install in a dry-run or frozen mode — see that package). The
+// server still runs the strict install itself and stays the authority.
 //
 // 🔴 "PRESENCE" IS ABOUT THE FILE, NOT ABOUT ITS BYTES — AND AN EMPTY FILE IS NOT
 // A FRESHNESS QUESTION, IT IS "NOT A LOCKFILE AT ALL" (issue #255). The check used
@@ -144,6 +145,28 @@ func packageManagerFor(buildCommand string) packageManager {
 	default:
 		return pmNpm
 	}
+}
+
+// DefaultBuildCommand is the build the platform recipe runs when the manifest
+// sets no buildCommand.
+const DefaultBuildCommand = legacyDefaultBuildCommand
+
+// PackageManagerFor exports packageManagerFor's choice for callers outside
+// this package — internal/buildcheck runs the install this choice names, so
+// the rule that picks the manager stays here, in one place. name is the
+// recipe's PM token ("npm", "pnpm" or "yarn"), lockfile the file it installs
+// strictly from, refreshCmd what the author runs to regenerate it.
+func PackageManagerFor(buildCommand string) (name, lockfile, refreshCmd string) {
+	pm := packageManagerFor(strings.TrimSpace(buildCommand))
+	return pm.name, pm.lockfile, pm.refreshCmd
+}
+
+// BuildCommandAllowed reports whether buildCommand is on the platform's
+// allowlist (buildCommandRe). An empty one is allowed: the recipe then runs
+// DefaultBuildCommand.
+func BuildCommandAllowed(buildCommand string) bool {
+	b := strings.TrimSpace(buildCommand)
+	return b == "" || buildCommandRe.MatchString(b)
 }
 
 // lockfileChecks reports the lockfile ↔ buildCommand inconsistencies for the

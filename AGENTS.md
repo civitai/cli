@@ -121,8 +121,8 @@ These go beyond the global defaults because this repo's release pipeline
 - `cmd/civitai/main.go` — binary entrypoint; injects build version/commit/date.
 - `internal/cmd/` — the Cobra tree, **one file per command**, wired in
   `root.go`.
-- `internal/{scaffold,validate,pkgzip,manifest,config,auth,redact}` — the building
-  blocks behind those commands. No `api` — #172 promoted it to `pkg/civitai` on
+- `internal/{scaffold,validate,pkgzip,manifest,config,auth,redact,buildcheck}` —
+  the commands' building blocks. No `api` — #172 promoted it to `pkg/civitai` on
   2026-07-20 and it sat here stale until found by hand, so this section is now a
   BIDIRECTIONAL LEDGER: `layout_ledger_test.go` fails both when a package under
   `internal/` is unnamed and when a named one does not exist.
