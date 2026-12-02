@@ -1,12 +1,14 @@
 package validate
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"regexp"
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf16"
 )
 
 // storagemanifest.go mirrors the server's refusals of a manifest's `storage`
@@ -40,7 +42,9 @@ import (
 // TestVendoredSchemaStillStatesTheFeatureGates goes red on the re-vendor PR.
 // One more, `hook`, is switched ON (civitai#8126) but rolled out per author
 // (the `app-blocks-storage-hooks` cohort), which the CLI cannot see — so it is a
-// warning too, saying that (storageHookRolloutWarning).
+// warning too, saying that (storageHookRolloutWarning). So is an "erase"
+// migration op (civitai #10932), refused unless the app is in the
+// `app-blocks-storage-erase` cohort (storageEraseRolloutWarning).
 //
 // REMOVED PRIMITIVES (storageRemovedPrimitiveChecks): counters, marks and
 // write "none" were removed (civitai #10391). The server refuses them at submit
@@ -249,8 +253,78 @@ func storageFeatureGateWarnings(generic any) []Finding {
 			out = append(out, newFinding(childField(at, "readHook"), storageNotYet(
 				at+".readHook", "read hooks", "remove readHook")))
 		}
+		// erase (civitai #10932): rolled out per app, like `hook` per author.
+		if paths := eraseOpPaths(c.decl["migrations"]); len(paths) > 0 {
+			out = append(out, newFinding(childField(at, "migrations"), storageEraseRolloutWarning(at, paths)))
+		}
 	}
 	return out
+}
+
+// storageEraseRolloutWarning says what civitai.com does with an "erase"
+// migration op (civitai #10932): it refuses a manifest declaring ANY erase, at
+// submit and at approve, unless erase is on for the app (the Flipt cohort
+// `app-blocks-storage-erase`, keyed on the app; a first version has no app, so
+// it is always refused) — storage-erase-run.service.ts assertStorageEraseAllowed.
+//
+// The cohort is not visible to the CLI, so, as for storageHookRolloutWarning,
+// this is a WARNING stating the condition. The refusal's own words are the
+// server's (eraseNotAvailableRefusal), the remedy included.
+func storageEraseRolloutWarning(at string, paths []string) string {
+	quoted := make([]string, len(paths))
+	for i, p := range paths {
+		quoted[i] = jsonQuote(p)
+	}
+	return at + ".migrations declares \"erase\" (" + strings.Join(quoted, ", ") + "), which is in a " +
+		"limited rollout: civitai.com refuses any \"erase\" migration op at submit and at approve unless " +
+		"erase is enabled for this app, and always on an app's first version. If submit refuses it, use " +
+		"\"remove\" instead, which covers the same changes and keeps the stored values unserved. It is a " +
+		"warning here, not an error, because whether erase is enabled for this app is known only to civitai.com."
+}
+
+// Mirrors of the schema's storageMigrationPath (the path an erase op names):
+// at most 512 UTF-16 units, 1 to 15 non-empty pointer segments, no "*" segment.
+var (
+	appStorageMigrationPathRe     = regexp.MustCompile(`^(/([^/~]|~[01])+){1,15}$`)
+	appStorageMigrationPathStarRe = regexp.MustCompile(`/\*(/|$)`)
+)
+
+const appStorageMigrationPathMaxLength = 512
+
+// eraseOpPaths returns the `path` of every well-formed erase op in a
+// collection's `migrations` — an object holding only `op` "erase" and a valid
+// `path` — in declaration order. A malformed op, or a list the schema refuses
+// as a whole (not an array, 0 or more than 32 ops), already draws an ERROR, so
+// it draws no rollout warning (the narrowing the `hook` warning makes too).
+func eraseOpPaths(v any) []string {
+	ops, ok := v.([]any)
+	if !ok || len(ops) == 0 || len(ops) > 32 {
+		return nil
+	}
+	var out []string
+	for _, o := range ops {
+		op, ok := o.(map[string]any)
+		if !ok || op["op"] != "erase" || len(op) != 2 {
+			continue
+		}
+		path, ok := op["path"].(string)
+		if !ok || len(utf16.Encode([]rune(path))) > appStorageMigrationPathMaxLength ||
+			!appStorageMigrationPathRe.MatchString(path) || appStorageMigrationPathStarRe.MatchString(path) {
+			continue
+		}
+		out = append(out, path)
+	}
+	return out
+}
+
+// jsonQuote is JavaScript's JSON.stringify of a string: Go's encoder without
+// its HTML escaping (<, > and & stay literal, as in JavaScript).
+func jsonQuote(s string) string {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(s)
+	return strings.TrimSuffix(b.String(), "\n")
 }
 
 // extendsGateApplies mirrors the server reaching its extends_not_available

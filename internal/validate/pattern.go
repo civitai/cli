@@ -172,15 +172,16 @@ var patternRules = map[string]patternRule{
 		rule:    "must be \"\" for the document root, or a JSON Pointer of up to 15 non-empty segments, each \"/\" then a field name, with ~ written as ~0 and / written as ~1",
 		example: "/tags/*",
 	},
-	// storage.collections.<name>.hook.file — a bundle-relative module path. The
-	// first-character rule per segment is what refuses ".", ".." and hidden
-	// files; the schema's separate node_modules `not` is not this regex's claim.
+	// storage.collections.<name>.hook.file and .readHook.file — a bundle-relative
+	// module path (both $defs carry this pattern). The first-character rule per
+	// segment is what refuses ".", ".." and hidden files; the schema's separate
+	// node_modules `not` is not this regex's claim.
 	`^([A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.m?js$`: {
 		rule:    "must be a relative path to a .js or .mjs file: \"/\"-separated segments, each starting with a letter, digit, _ or - and then letters, digits, _, . or - (so no leading \"/\", no \".\" or \"..\" segment, no hidden file)",
 		example: "hooks/check.js",
 	},
-	// storage.collections.<name>.hook.sha256 — uppercase hex is the mistake a
-	// tool that prints digests in capitals walks an author into.
+	// storage.collections.<name>.hook.sha256 and .readHook.sha256 — uppercase hex
+	// is the mistake a tool that prints digests in capitals walks an author into.
 	`^[0-9a-f]{64}$`: {
 		rule:    "must be exactly 64 lowercase hexadecimal characters (a SHA-256 digest)",
 		example: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",

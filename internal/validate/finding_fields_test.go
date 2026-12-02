@@ -199,6 +199,9 @@ func findingFieldLedger() []fieldExpectation {
 		{".hook is in a limited rollout", "storage.collections.cov_hook.hook",
 			"the hook as a whole is what the rollout gates; its remedy (keep the approved one, or " +
 				"remove it) is an edit to this key"},
+		{`.migrations declares "erase"`, "storage.collections.cov_erase.migrations",
+			"the rollout gates the collection's erase ops as a set (the server lists every path in one " +
+				"refusal); the remedy, \"remove\" instead, is an edit inside `migrations`"},
 		{".readHook is not available yet", "storage.collections.cov_read_hook.readHook",
 			"the remedy is to delete this key from the collection, as the server's message says"},
 		{"cov_hook_out.hook.file \"dist/guard.js\" is inside the build output (outputDir)", "storage.collections.cov_hook_out.hook.file",
