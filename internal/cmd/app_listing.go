@@ -37,6 +37,10 @@ const (
 	maxIconBytes       = 2 * 1024 * 1024
 	maxCoverBytes      = 4 * 1024 * 1024
 	maxScreenshotBytes = 2 * 1024 * 1024
+	// maxCoverVideoBytes is the byte cap for a VIDEO cover (a short MP4/WebM loop),
+	// the platform's own cap on that object. Only the byte size is checked here: its
+	// running time and dimensions are measured server-side (AGENTS.md item 25).
+	maxCoverVideoBytes = 8 * 1024 * 1024
 )
 
 // scanPollInterval / scanPollTimeout govern the post-ingest scan poll. Package
@@ -51,6 +55,10 @@ var (
 // LISTING_ASSET_ALLOWED_MIME). Stated once so the six help bodies below cannot
 // disagree with each other.
 const listingImageFormats = "png, jpeg or webp"
+
+// coverVideoFormats is the extra source set a COVER accepts: a short muted loop,
+// identified from the file's own first bytes (appapi.SniffCoverVideo).
+const coverVideoFormats = "mp4 or webm"
 
 // liveRevisionHelp is what the three attach commands tell you about a LIVE
 // listing. Stated once because it was stated three times and the three copies
@@ -82,7 +90,11 @@ stages WITHOUT submitting, and exits 0. On a DRAFT listing it attaches directly.
 // greps for a cap being mentioned, and it goes stale the day a cap moves.
 // TestListingHelpQuotesTheEnforcedCaps pins the coupling in both directions.
 func listingSourceRule(kind mediaKind) string {
-	return fmt.Sprintf("%s, at most %s", listingImageFormats, humanBytes(int64(kindByteCap(kind))))
+	rule := fmt.Sprintf("%s, at most %s", listingImageFormats, humanBytes(int64(kindByteCap(kind))))
+	if kind == kindCover {
+		rule += fmt.Sprintf("; or a short %s video, at most %s", coverVideoFormats, humanBytes(int64(maxCoverVideoBytes)))
+	}
+	return rule
 }
 
 // newAppListingCmd is the `civitai app listing` group: attach the store-listing
@@ -92,14 +104,12 @@ func newAppListingCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "listing",
 		Short: "Manage your App store-listing media (icon, cover, screenshots)",
-		Long: `Manage your App store listing's MEDIA — the icon, cover, and screenshots
-a listing needs before it can publish.
-
-A store listing must have an ICON and a COVER before it can go live; screenshots
-are optional. These commands ingest a local image, attach it to your listing,
-and then wait for the content scan — the same pipeline the web submit form
-uses. The platform validates dimensions, aspect and format at the ATTACH step,
-so a wrongly-shaped image is refused in seconds rather than after the scan.
+		Long: `Manage your App store listing's MEDIA. A listing must have an ICON and a
+COVER before it can go live; screenshots are optional. These commands ingest a
+local file, attach it to your listing, and then wait for the content scan — the
+same pipeline the web submit form uses. The platform validates dimensions,
+aspect and format at the ATTACH step, so a wrongly-shaped image is refused in
+seconds rather than after the scan.
 
 For a listing that is already LIVE (approved), attaching media opens a REVISION
 that goes back to moderator review (the live listing is untouched until the
@@ -112,7 +122,8 @@ settable while pending review. It will
 Do not hand-caption a set you may withdraw.
 
 Source files are checked locally BEFORE any upload — ` + listingImageFormats + `, at most
-` + humanBytes(maxIconBytes) + ` for an icon, ` + humanBytes(maxCoverBytes) + ` for a cover, ` + humanBytes(maxScreenshotBytes) + ` for a screenshot.
+` + humanBytes(maxIconBytes) + ` for an icon, ` + humanBytes(maxCoverBytes) + ` for a cover, ` + humanBytes(maxScreenshotBytes) + ` for a screenshot;
+a cover may instead be a short ` + coverVideoFormats + ` video, at most ` + humanBytes(int64(maxCoverVideoBytes)) + `.
 That reads the SOURCE FILE only: an icon is re-encoded server-side and the
 platform caps the image IT made — it can pass here and be refused at attach.`,
 		Example: `  civitai app listing status
@@ -622,8 +633,11 @@ func newAppListingSetCoverCmd() *cobra.Command {
 		Long: `Set your store listing's COVER — the wide image at the top of the listing
 page. A cover is MANDATORY: a listing cannot publish without one.
 
-The source file is validated locally first (` + listingSourceRule(kindCover) + `),
-then ingested and attached, and the content scan is waited on afterwards.
+The source file is validated locally first:
+  an image: ` + listingImageFormats + `, at most ` + humanBytes(int64(maxCoverBytes)) + `;
+  or a short ` + coverVideoFormats + ` video, at most ` + humanBytes(int64(maxCoverVideoBytes)) + ` — shown as a muted
+  loop; the platform measures its length and dimensions.
+It is then ingested and attached, and the content scan is waited on afterwards.
 Nothing is uploaded if the local check fails. The platform validates the
 image's dimensions and aspect at the ATTACH step, so a wrongly-shaped image is
 refused in seconds rather than after the scan.
@@ -792,7 +806,12 @@ func runSetMedia(cmd *cobra.Command, kind mediaKind, file, caption string, lc li
 	// live in the platform's Store listing guide, not in this repo's README, since
 	// that section was relocated — instead of reading a rejection that names a
 	// number their file does not have.
-	fmt.Fprintf(out, "Uploading %s (%s, %d×%d)…\n", subject, humanBytes(int64(len(data))), info.Width, info.Height)
+	if info.IsVideo() {
+		// A video's dimensions are measured server-side, not here.
+		fmt.Fprintf(out, "Uploading %s (%s, %s)…\n", subject, humanBytes(int64(len(data))), info.MimeType)
+	} else {
+		fmt.Fprintf(out, "Uploading %s (%s, %d×%d)…\n", subject, humanBytes(int64(len(data))), info.Width, info.Height)
+	}
 	var imageID int
 	if kind == kindIcon {
 		imageID, err = client.IngestAssetFromDataURI(ctx, data, info.MimeType)
@@ -1721,6 +1740,16 @@ func loadAndValidateImage(kind mediaKind, file string) ([]byte, appapi.ImageInfo
 	if len(data) == 0 {
 		return nil, appapi.ImageInfo{}, asUsageError(fmt.Errorf("%s is empty", file))
 	}
+	// A cover may be a short MP4/WebM loop. Only its container and byte size are
+	// checked here; the platform measures its running time and dimensions.
+	if kind == kindCover {
+		if mime := appapi.SniffCoverVideo(data); mime != "" {
+			if len(data) > maxCoverVideoBytes {
+				return nil, appapi.ImageInfo{}, asUsageError(fmt.Errorf("%s is %s — larger than the %s max for a cover video; provide a shorter or smaller video", file, humanBytes(int64(len(data))), humanBytes(int64(maxCoverVideoBytes))))
+			}
+			return data, appapi.ImageInfo{MimeType: mime}, nil
+		}
+	}
 	limit := kindByteCap(kind)
 	if len(data) > limit {
 		return nil, appapi.ImageInfo{}, asUsageError(fmt.Errorf("%s is %s — larger than the %s max for a %s; provide a smaller image", file, humanBytes(int64(len(data))), humanBytes(int64(limit)), kind))
@@ -1767,9 +1796,14 @@ func attachRejectionAdvice(err error, kind mediaKind, file string, srcBytes int,
 		return err
 	}
 	// Every value below comes from the source file, so this line is true whichever
-	// bound the server applied — geometry, aspect, MIME or size.
+	// bound the server applied — geometry, aspect, MIME or size. A cover video's
+	// dimensions are not read locally (the platform measures them), so none is shown.
 	sent := fmt.Sprintf("what was sent: %s — %s on disk, %d×%d px, %s",
 		file, humanBytes(int64(srcBytes)), info.Width, info.Height, info.MimeType)
+	if info.IsVideo() {
+		sent = fmt.Sprintf("what was sent: %s — %s on disk, %s",
+			file, humanBytes(int64(srcBytes)), info.MimeType)
+	}
 	if kind != kindIcon {
 		// Cover and screenshot ride the full-res path, where the CLI sends
 		// sizeBytes: len(data) — the server measures the same bytes the CLI does, so

@@ -351,6 +351,9 @@ func TestVendoredSchemaStillStatesTheFeatureGates(t *testing.T) {
 		{"hook", prop("hook"),
 			"Optional, in a limited rollout: civitai.com accepts a new or changed hook only from authors " +
 				"the rollout includes, and refuses it otherwise."},
+		// civitai #11246: the `readHooks` switch ships off (the read-hook gate warning).
+		{"readHook", prop("readHook"),
+			"RESERVED — civitai.com refuses this field until read hooks are enabled, so do not declare it yet."},
 	} {
 		if !strings.Contains(tc.text, tc.sentence) {
 			t.Errorf("the vendored schema's %s description no longer says:\n  %s\n"+

@@ -1,12 +1,14 @@
 package validate
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"regexp"
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf16"
 )
 
 // storagemanifest.go mirrors the server's refusals of a manifest's `storage`
@@ -15,6 +17,8 @@ import (
 // AUTHORITY: civitai `src/shared/constants/block-storage.constants.ts` —
 // `parseManifestStorage` (the declaration) and `appStorageScopeErrors` (the
 // declaration against `scopes`), both run by BlockManifestValidator at submit.
+// A collection's `hook` and `readHook` share one parser (parseHook), so every
+// hook rule here applies to both keys.
 // The canonical schema carries the WHOLE declaration shape, deliberately
 // including features the platform does not accept yet, so a schema-clean
 // manifest can still be refused. This file is the difference, and nothing more:
@@ -28,16 +32,19 @@ import (
 // submitted. Messages are the server's text, so the CLI and the 400 agree.
 //
 // 🔴 THE ONE EXCEPTION: THE FEATURE GATES ARE WARNINGS (storageFeatureGateWarnings).
-// The server refuses six features today, but each is a one-line switch in
+// The server refuses seven features today (the seventh, `readHook`, since
+// civitai #11246), but each is a one-line switch in
 // APP_STORAGE_ENABLED_FEATURES, and `app submit` blocks on validate ERRORS. A
 // hard error here would outlive the switch in every CLI already installed and
 // refuse manifests the server has started to accept. The warning keeps the
 // server's text and says the server refuses it at submit TODAY. The vendored
 // schema's description is what tells this repository a feature was enabled:
 // TestVendoredSchemaStillStatesTheFeatureGates goes red on the re-vendor PR.
-// The seventh, `hook`, is switched ON (civitai#8126) but rolled out per author
+// One more, `hook`, is switched ON (civitai#8126) but rolled out per author
 // (the `app-blocks-storage-hooks` cohort), which the CLI cannot see — so it is a
-// warning too, saying that (storageHookRolloutWarning).
+// warning too, saying that (storageHookRolloutWarning). So is an "erase"
+// migration op (civitai #10932), refused unless the app is in the
+// `app-blocks-storage-erase` cohort (storageEraseRolloutWarning).
 //
 // REMOVED PRIMITIVES (storageRemovedPrimitiveChecks): counters, marks and
 // write "none" were removed (civitai #10391). The server refuses them at submit
@@ -160,7 +167,7 @@ func storageHookRolloutWarning(at string) string {
 		"or changed since the approved version, is known only to civitai.com."
 }
 
-// storageFeatureGateWarnings reports the six features switched off in
+// storageFeatureGateWarnings reports the seven features switched off in
 // APP_STORAGE_ENABLED_FEATURES, and the per-author rollout of `hook`, as
 // WARNINGS (see the file comment for why).
 //
@@ -236,8 +243,88 @@ func storageFeatureGateWarnings(generic any) []Finding {
 		if hookShapeAccepted(c.decl["hook"], outputDir) {
 			out = append(out, newFinding(childField(at, "hook"), storageHookRolloutWarning(at+".hook")))
 		}
+		// readHooks (civitai #11246): the server's parseCollection runs parseHook
+		// with kind "read" and gates only the readHook that parsed —
+		// `if (readHook && !features.readHooks)` — so, as with `hook` above, a
+		// malformed readHook draws its shape ERROR here and no gate. (Submit's
+		// pinStorageHooks also refuses a raw readHook `not_available`; same
+		// deliberate narrowing as the `hook` comment above.)
+		if hookShapeAccepted(c.decl["readHook"], outputDir) {
+			out = append(out, newFinding(childField(at, "readHook"), storageNotYet(
+				at+".readHook", "read hooks", "remove readHook")))
+		}
+		// erase (civitai #10932): rolled out per app, like `hook` per author.
+		if paths := eraseOpPaths(c.decl["migrations"]); len(paths) > 0 {
+			out = append(out, newFinding(childField(at, "migrations"), storageEraseRolloutWarning(at, paths)))
+		}
 	}
 	return out
+}
+
+// storageEraseRolloutWarning says what civitai.com does with an "erase"
+// migration op (civitai #10932): it refuses a manifest declaring ANY erase, at
+// submit and at approve, unless erase is on for the app (the Flipt cohort
+// `app-blocks-storage-erase`, keyed on the app; a first version has no app, so
+// it is always refused) — storage-erase-run.service.ts assertStorageEraseAllowed.
+//
+// The cohort is not visible to the CLI, so, as for storageHookRolloutWarning,
+// this is a WARNING stating the condition. The refusal's own words are the
+// server's (eraseNotAvailableRefusal), the remedy included.
+func storageEraseRolloutWarning(at string, paths []string) string {
+	quoted := make([]string, len(paths))
+	for i, p := range paths {
+		quoted[i] = jsonQuote(p)
+	}
+	return at + ".migrations declares \"erase\" (" + strings.Join(quoted, ", ") + "), which is in a " +
+		"limited rollout: civitai.com refuses any \"erase\" migration op at submit and at approve unless " +
+		"erase is enabled for this app, and always on an app's first version. If submit refuses it, use " +
+		"\"remove\" instead, which covers the same changes and keeps the stored values unserved. It is a " +
+		"warning here, not an error, because whether erase is enabled for this app is known only to civitai.com."
+}
+
+// Mirrors of the schema's storageMigrationPath (the path an erase op names):
+// at most 512 UTF-16 units, 1 to 15 non-empty pointer segments, no "*" segment.
+var (
+	appStorageMigrationPathRe     = regexp.MustCompile(`^(/([^/~]|~[01])+){1,15}$`)
+	appStorageMigrationPathStarRe = regexp.MustCompile(`/\*(/|$)`)
+)
+
+const appStorageMigrationPathMaxLength = 512
+
+// eraseOpPaths returns the `path` of every well-formed erase op in a
+// collection's `migrations` — an object holding only `op` "erase" and a valid
+// `path` — in declaration order. A malformed op, or a list the schema refuses
+// as a whole (not an array, 0 or more than 32 ops), already draws an ERROR, so
+// it draws no rollout warning (the narrowing the `hook` warning makes too).
+func eraseOpPaths(v any) []string {
+	ops, ok := v.([]any)
+	if !ok || len(ops) == 0 || len(ops) > 32 {
+		return nil
+	}
+	var out []string
+	for _, o := range ops {
+		op, ok := o.(map[string]any)
+		if !ok || op["op"] != "erase" || len(op) != 2 {
+			continue
+		}
+		path, ok := op["path"].(string)
+		if !ok || len(utf16.Encode([]rune(path))) > appStorageMigrationPathMaxLength ||
+			!appStorageMigrationPathRe.MatchString(path) || appStorageMigrationPathStarRe.MatchString(path) {
+			continue
+		}
+		out = append(out, path)
+	}
+	return out
+}
+
+// jsonQuote is JavaScript's JSON.stringify of a string: Go's encoder without
+// its HTML escaping (<, > and & stay literal, as in JavaScript).
+func jsonQuote(s string) string {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(s)
+	return strings.TrimSuffix(b.String(), "\n")
 }
 
 // extendsGateApplies mirrors the server reaching its extends_not_available
@@ -392,21 +479,29 @@ func storageHookOutputDirChecks(generic any) []Finding {
 		if vis, _ := c.decl["visibility"].(string); vis != "private" && vis != "shared" {
 			continue // the server stops at an invalid visibility
 		}
-		h, ok := c.decl["hook"].(map[string]any)
-		if !ok {
-			continue
+		// The write `hook`, then the `readHook` (civitai #11246): the server parses
+		// both with the same parseHook, so the refusal and its text are the same.
+		for _, key := range storageHookKeys {
+			h, ok := c.decl[key].(map[string]any)
+			if !ok {
+				continue
+			}
+			file, ok := hookFileShapeAccepted(h["file"])
+			if !ok || !isStorageHookFileUnderOutputDir(file, m["outputDir"]) {
+				continue
+			}
+			at := childField(childField(childField("storage.collections", c.name), key), "file")
+			out = append(out, newFinding(at, fmt.Sprintf(
+				"%s %q is inside the build output (outputDir) — a hook must be a committed source file of "+
+					"the bundle, shipped verbatim, so its sha256 can be checked at submit", at, boundKey(file))))
 		}
-		file, ok := hookFileShapeAccepted(h["file"])
-		if !ok || !isStorageHookFileUnderOutputDir(file, m["outputDir"]) {
-			continue
-		}
-		at := childField(childField(childField("storage.collections", c.name), "hook"), "file")
-		out = append(out, newFinding(at, fmt.Sprintf(
-			"%s %q is inside the build output (outputDir) — a hook must be a committed source file of "+
-				"the bundle, shipped verbatim, so its sha256 can be checked at submit", at, boundKey(file))))
 	}
 	return out
 }
+
+// storageHookKeys are a collection's two hook keys, in the server's parse order
+// (STORAGE_HOOK_KEY_OF): the write `hook`, then the `readHook`.
+var storageHookKeys = []string{"hook", "readHook"}
 
 // storageDeclarationChecks reports the declaration refusals the schema admits
 // and the server keeps refusing: the two import rules (storageImportChecks), a
