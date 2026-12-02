@@ -252,19 +252,21 @@ func TestTimeoutIsSkipped(t *testing.T) {
 func TestPnpmCommands(t *testing.T) {
 	dir := project(t, "pnpm run build", map[string]string{"pnpm-lock.yaml": "lockfileVersion: '9.0'\n"})
 
+	// corepack first, as the builder provisions pnpm (`corepack enable`),
+	// even with a pnpm on PATH.
 	rec := &recorder{}
 	Check(context.Background(), dir, "pnpm run build", "dist", Options{Run: rec.run, LookPath: fakeTools()})
-	want := []string{"/bin/pnpm", "install", "--frozen-lockfile", "--ignore-scripts", "--lockfile-only"}
+	want := []string{"/bin/corepack", "pnpm", "install", "--frozen-lockfile", "--ignore-scripts", "--lockfile-only"}
 	if !reflect.DeepEqual(rec.calls[0].argv, want) {
 		t.Errorf("quick pnpm argv = %q, want %q", rec.calls[0].argv, want)
 	}
 
-	// No pnpm on PATH: corepack provisions it, as in the builder.
+	// No corepack: the pnpm on PATH.
 	rec = &recorder{}
-	Check(context.Background(), dir, "pnpm run build", "dist", Options{Run: rec.run, LookPath: fakeTools("pnpm")})
-	want = []string{"/bin/corepack", "pnpm", "install", "--frozen-lockfile", "--ignore-scripts", "--lockfile-only"}
+	Check(context.Background(), dir, "pnpm run build", "dist", Options{Run: rec.run, LookPath: fakeTools("corepack")})
+	want = []string{"/bin/pnpm", "install", "--frozen-lockfile", "--ignore-scripts", "--lockfile-only"}
 	if !reflect.DeepEqual(rec.calls[0].argv, want) {
-		t.Errorf("corepack pnpm argv = %q, want %q", rec.calls[0].argv, want)
+		t.Errorf("plain pnpm argv = %q, want %q", rec.calls[0].argv, want)
 	}
 
 	out := "Error: ERR_PNPM_OUTDATED_LOCKFILE\n  × installing dependencies\n  ╰─▶ Cannot install with \"frozen-lockfile\" because pnpm-lock.yaml is not up\n      to date with package.json.\n"
@@ -272,6 +274,10 @@ func TestPnpmCommands(t *testing.T) {
 	r := Check(context.Background(), dir, "pnpm run build", "dist", Options{Run: rec.run, LookPath: fakeTools()})
 	if r.Status != Failed || !strings.Contains(r.Message, "Run `pnpm install`, commit the pnpm-lock.yaml") {
 		t.Fatalf("%+v", r)
+	}
+	// The recipe's command, not the check's: no --lockfile-only.
+	if !strings.Contains(r.Message, "(`pnpm install --frozen-lockfile --ignore-scripts`)") {
+		t.Errorf("message names the wrong command: %s", r.Message)
 	}
 	if len(r.Lines) == 0 || r.Lines[0] != "Error: ERR_PNPM_OUTDATED_LOCKFILE" {
 		t.Errorf("lines = %q", r.Lines)
@@ -285,15 +291,15 @@ func TestYarnFollowsTheRecipesVersionDispatch(t *testing.T) {
 		argv    []string
 		env     []string
 	}{
-		{"1.22.22\n", []string{"/bin/yarn", "install", "--frozen-lockfile", "--ignore-scripts", "--non-interactive"}, nil},
-		{"4.5.0\n", []string{"/bin/yarn", "install", "--immutable"}, []string{"YARN_ENABLE_SCRIPTS=false"}},
+		{"1.22.22\n", []string{"/bin/corepack", "yarn", "install", "--frozen-lockfile", "--ignore-scripts", "--non-interactive"}, nil},
+		{"4.5.0\n", []string{"/bin/corepack", "yarn", "install", "--immutable"}, []string{"YARN_ENABLE_SCRIPTS=false"}},
 	} {
 		rec := &recorder{replies: []reply{{out: tc.version}, {out: ""}}}
 		r := Check(context.Background(), dir, "yarn run build", "dist", Options{Run: rec.run, LookPath: fakeTools()})
 		if r.Status != Passed || len(rec.calls) != 2 {
 			t.Fatalf("yarn %s: %+v, %d calls", tc.version, r, len(rec.calls))
 		}
-		if got := rec.calls[0].argv; !reflect.DeepEqual(got, []string{"/bin/yarn", "--version"}) {
+		if got := rec.calls[0].argv; !reflect.DeepEqual(got, []string{"/bin/corepack", "yarn", "--version"}) {
 			t.Errorf("version probe = %q", got)
 		}
 		if !reflect.DeepEqual(rec.calls[1].argv, tc.argv) {
@@ -502,6 +508,44 @@ func TestRealNpmFullBuildPasses(t *testing.T) {
 	for _, p := range []string{"node_modules", "dist"} {
 		if _, err := os.Stat(filepath.Join(dir, p)); err == nil {
 			t.Errorf("--build wrote %s into the author's tree", p)
+		}
+	}
+}
+
+// A timeout kills the build's whole process group, grandchildren included,
+// and the temp copy is gone when Check returns.
+func TestTimeoutKillsTheProcessGroupAndRemovesTheCopy(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh")
+	}
+	dir := project(t, "npm run build", nil)
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	var work string
+	run := func(ctx context.Context, d string, env, _ []string) ([]byte, error) {
+		work = d
+		// A grandchild that outlives its parent shell unless the group dies.
+		return execRunner(ctx, d, env, []string{"sh", "-c", "sh -c 'echo $$ > " + pidFile + "; exec sleep 30' & wait"})
+	}
+	start := time.Now()
+	r := Check(context.Background(), dir, "npm run build", "dist", Options{Run: run, LookPath: fakeTools(), Timeout: 500 * time.Millisecond})
+	if r.Status != Skipped {
+		t.Fatalf("%+v", r)
+	}
+	if time.Since(start) > 10*time.Second {
+		t.Errorf("Check took %s: the grandchild held it", time.Since(start))
+	}
+	if _, err := os.Stat(work); err == nil {
+		t.Errorf("temp copy %s survived", work)
+	}
+	b, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatalf("grandchild never started: %v", err)
+	}
+	pid := strings.TrimSpace(string(b))
+	time.Sleep(200 * time.Millisecond)
+	if _, err := os.Stat("/proc/" + pid); err == nil {
+		if st, _ := os.ReadFile("/proc/" + pid + "/stat"); !strings.Contains(string(st), ") Z ") {
+			t.Errorf("grandchild %s is still running after the timeout", pid)
 		}
 	}
 }

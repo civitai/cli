@@ -4,6 +4,9 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/civitai/cli/internal/buildcheck"
 	"github.com/civitai/cli/internal/manifest"
@@ -39,7 +42,17 @@ func buildCheck(cmd *cobra.Command, dir string, m *manifest.Manifest, full bool)
 	if full {
 		fmt.Fprintln(errw, "Running the platform's install and build in a temp copy of the bundle (this can take a few minutes)…")
 	}
-	r := runBuildCheckFn(ctx, dir, m, mode)
+	// An interrupt or a supervisor's SIGTERM cancels the check, so its child
+	// process group is killed and its temp copy removed, and then this
+	// process exits as interrupted rather than reporting a verdict.
+	sigCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	r := runBuildCheckFn(sigCtx, dir, m, mode)
+	interrupted := sigCtx.Err() != nil && ctx.Err() == nil
+	stop()
+	if interrupted {
+		fmt.Fprintln(errw, "build check interrupted")
+		os.Exit(130)
+	}
 	switch r.Status {
 	case buildcheck.Passed:
 		fmt.Fprintln(cmd.OutOrStdout(), ui.Success("build check: "+r.Message))

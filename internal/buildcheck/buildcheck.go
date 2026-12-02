@@ -172,8 +172,10 @@ func Check(ctx context.Context, dir, buildCommand, outputDir string, opts Option
 	}
 	pm, lockfile, refresh := validate.PackageManagerFor(build)
 
-	// The tool. npm needs node too; pnpm and yarn are provisioned by corepack
-	// in the builder (`corepack enable`), so corepack is an accepted fallback.
+	// The tool. npm needs node too. pnpm and yarn are provisioned by corepack
+	// in the builder (`corepack enable`), which honours package.json's
+	// `packageManager`, so corepack is preferred over whatever pnpm/yarn is
+	// on PATH: a global yarn 1 refuses a yarn 4 project the builder installs.
 	prefix, missing := resolveTool(pm, opts.LookPath)
 	if missing != "" {
 		return Result{Status: Skipped, Manager: pm, Message: missing +
@@ -274,14 +276,17 @@ func resolveTool(pm string, look func(string) (string, error)) (prefix []string,
 	if _, err := look("node"); err != nil {
 		return nil, "node is not installed (or not on PATH)"
 	}
-	if p, err := look(pm); err == nil {
-		return []string{p}, ""
-	}
 	if pm != "npm" {
 		if p, err := look("corepack"); err == nil {
 			return []string{p, pm}, ""
 		}
+		if p, err := look(pm); err == nil {
+			return []string{p}, ""
+		}
 		return nil, pm + " is not installed (or not on PATH), and neither is corepack"
+	}
+	if p, err := look(pm); err == nil {
+		return []string{p}, ""
 	}
 	return nil, "npm is not installed (or not on PATH)"
 }
@@ -354,6 +359,10 @@ func classify(ctx context.Context, err error, out []byte, pm, display string, ti
 		return Result{Status: Skipped, Manager: pm, Command: display, Lines: lines,
 			Message: fmt.Sprintf("`%s` did not finish within %s — skipping the local build check; the server still verifies the build", display, timeout)}
 	}
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return Result{Status: Skipped, Manager: pm, Command: display, Lines: lines,
+			Message: fmt.Sprintf("`%s` was interrupted — the local build check did not finish", display)}
+	}
 	var exitErr *exec.ExitError
 	if !errors.As(err, &exitErr) {
 		// It never ran (or was killed): about this machine, not the app.
@@ -374,10 +383,16 @@ var outOfSyncRe = regexp.MustCompile(`are in sync|ERR_PNPM_OUTDATED_LOCKFILE|loc
 func installFailure(pm, lockfile, refresh, display string, out []byte, desc string) string {
 	if outOfSyncRe.Match(out) {
 		return fmt.Sprintf("%s does not match package.json, so the platform build's %s (`%s`) will refuse it. Run `%s`, commit the %s it writes, and try again.",
-			lockfile, desc, strings.Replace(display, " --dry-run", "", 1), refresh, lockfile)
+			lockfile, desc, recipeDisplay(display), refresh, lockfile)
 	}
 	return fmt.Sprintf("`%s` failed on this project, and the platform build runs the same %s, so it would fail there too. Fix the error above; if it is about the lockfile, run `%s` and commit the %s it writes.",
 		display, desc, refresh, lockfile)
+}
+
+// recipeDisplay is the quick check's command as the platform build runs it:
+// without the flags that make it a check rather than an install.
+func recipeDisplay(display string) string {
+	return strings.NewReplacer(" --dry-run", "", " --lockfile-only", "").Replace(display)
 }
 
 var ansiRe = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
@@ -589,6 +604,10 @@ func execRunner(ctx context.Context, dir string, env []string, argv []string) ([
 	var buf tailBuffer
 	c.Stdout = &buf
 	c.Stderr = &buf
+	// On timeout or interrupt, kill the WHOLE process group: `npm run build`
+	// starts the bundler as a grandchild, which CommandContext's default
+	// (kill the direct child) leaves running.
+	setProcessGroup(c)
 	// A killed npm can leave children holding the pipes; don't wait forever.
 	c.WaitDelay = 5 * time.Second
 	err := c.Run()

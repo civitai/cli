@@ -937,8 +937,11 @@ func afterPlatformUpdateMerge(ctx context.Context, cmd *cobra.Command, client *a
 	// A platform update is typically an SDK bump: it rewrites package.json AND
 	// the lockfile, so the build check's earlier verdict is about a tree that
 	// is gone. Run it again on the merged one.
-	if err := submitBuildCheck(cmd, dir, m2, bc); err != nil {
-		return nil, prov, err
+	// --skip-build-check already said so once, before the merge.
+	if !bc.skip {
+		if err := submitBuildCheck(cmd, dir, m2, bc); err != nil {
+			return nil, prov, err
+		}
 	}
 	if m2.Version != m.Version {
 		if err := checkVersionNotRegression(ctx, client.ListSubmissions, errw, m2.BlockID, m2.Version, allowDowngrade); err != nil {

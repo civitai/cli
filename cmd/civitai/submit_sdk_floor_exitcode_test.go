@@ -52,7 +52,7 @@ func TestSubmitSDKFloorProcessExitStatusEndToEnd(t *testing.T) {
 		{
 			name:        "an SDK below the published minimum refuses with the GENERIC code",
 			floorStatus: http.StatusOK,
-			args:        []string{"app", "submit", "--yes", "--skip-validate"},
+			args:        []string{"app", "submit", "--yes", "--skip-validate", "--skip-build-check"},
 			want:        exitGeneric,
 			wantWhy:     "a verdict about the PROJECT, the same class as the listing gate and the version guard",
 			mustSayErr:  "Error: refusing to submit — package-lock.json installs SDK packages below the platform minimum",
@@ -60,7 +60,7 @@ func TestSubmitSDKFloorProcessExitStatusEndToEnd(t *testing.T) {
 		{
 			name:        "--allow-outdated-sdk submits and exits 0",
 			floorStatus: http.StatusOK,
-			args:        []string{"app", "submit", "--yes", "--skip-validate", "--allow-outdated-sdk"},
+			args:        []string{"app", "submit", "--yes", "--skip-validate", "--skip-build-check", "--allow-outdated-sdk"},
 			want:        exitOK,
 			wantWhy:     "the override must have a way through",
 			mustSayOut:  "pending moderator review",
@@ -69,7 +69,7 @@ func TestSubmitSDKFloorProcessExitStatusEndToEnd(t *testing.T) {
 		{
 			name:        "a server with no published minimum exits 0",
 			floorStatus: http.StatusNotFound,
-			args:        []string{"app", "submit", "--yes", "--skip-validate"},
+			args:        []string{"app", "submit", "--yes", "--skip-validate", "--skip-build-check"},
 			want:        exitOK,
 			wantWhy:     "an older server is never a refusal",
 			mustSayErr:  "publishes no SDK minimum",
@@ -78,7 +78,7 @@ func TestSubmitSDKFloorProcessExitStatusEndToEnd(t *testing.T) {
 		{
 			name:        "the no-token path STILL exits 0, and says NOT SUBMITTED",
 			floorStatus: http.StatusOK,
-			args:        []string{"app", "submit", "--yes", "--skip-validate"},
+			args:        []string{"app", "submit", "--yes", "--skip-validate", "--skip-build-check"},
 			noToken:     true,
 			want:        exitOK,
 			wantWhy:     "the pre-existing zero the refusal must differ from",
