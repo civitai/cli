@@ -15,6 +15,8 @@ import (
 // AUTHORITY: civitai `src/shared/constants/block-storage.constants.ts` —
 // `parseManifestStorage` (the declaration) and `appStorageScopeErrors` (the
 // declaration against `scopes`), both run by BlockManifestValidator at submit.
+// A collection's `hook` and `readHook` share one parser (parseHook), so every
+// hook rule here applies to both keys.
 // The canonical schema carries the WHOLE declaration shape, deliberately
 // including features the platform does not accept yet, so a schema-clean
 // manifest can still be refused. This file is the difference, and nothing more:
@@ -28,14 +30,15 @@ import (
 // submitted. Messages are the server's text, so the CLI and the 400 agree.
 //
 // 🔴 THE ONE EXCEPTION: THE FEATURE GATES ARE WARNINGS (storageFeatureGateWarnings).
-// The server refuses six features today, but each is a one-line switch in
+// The server refuses seven features today (the seventh, `readHook`, since
+// civitai #11246), but each is a one-line switch in
 // APP_STORAGE_ENABLED_FEATURES, and `app submit` blocks on validate ERRORS. A
 // hard error here would outlive the switch in every CLI already installed and
 // refuse manifests the server has started to accept. The warning keeps the
 // server's text and says the server refuses it at submit TODAY. The vendored
 // schema's description is what tells this repository a feature was enabled:
 // TestVendoredSchemaStillStatesTheFeatureGates goes red on the re-vendor PR.
-// The seventh, `hook`, is switched ON (civitai#8126) but rolled out per author
+// One more, `hook`, is switched ON (civitai#8126) but rolled out per author
 // (the `app-blocks-storage-hooks` cohort), which the CLI cannot see — so it is a
 // warning too, saying that (storageHookRolloutWarning).
 //
@@ -160,7 +163,7 @@ func storageHookRolloutWarning(at string) string {
 		"or changed since the approved version, is known only to civitai.com."
 }
 
-// storageFeatureGateWarnings reports the six features switched off in
+// storageFeatureGateWarnings reports the seven features switched off in
 // APP_STORAGE_ENABLED_FEATURES, and the per-author rollout of `hook`, as
 // WARNINGS (see the file comment for why).
 //
@@ -235,6 +238,16 @@ func storageFeatureGateWarnings(generic any) []Finding {
 		// otherwise let through.
 		if hookShapeAccepted(c.decl["hook"], outputDir) {
 			out = append(out, newFinding(childField(at, "hook"), storageHookRolloutWarning(at+".hook")))
+		}
+		// readHooks (civitai #11246): the server's parseCollection runs parseHook
+		// with kind "read" and gates only the readHook that parsed —
+		// `if (readHook && !features.readHooks)` — so, as with `hook` above, a
+		// malformed readHook draws its shape ERROR here and no gate. (Submit's
+		// pinStorageHooks also refuses a raw readHook `not_available`; same
+		// deliberate narrowing as the `hook` comment above.)
+		if hookShapeAccepted(c.decl["readHook"], outputDir) {
+			out = append(out, newFinding(childField(at, "readHook"), storageNotYet(
+				at+".readHook", "read hooks", "remove readHook")))
 		}
 	}
 	return out
@@ -392,21 +405,29 @@ func storageHookOutputDirChecks(generic any) []Finding {
 		if vis, _ := c.decl["visibility"].(string); vis != "private" && vis != "shared" {
 			continue // the server stops at an invalid visibility
 		}
-		h, ok := c.decl["hook"].(map[string]any)
-		if !ok {
-			continue
+		// The write `hook`, then the `readHook` (civitai #11246): the server parses
+		// both with the same parseHook, so the refusal and its text are the same.
+		for _, key := range storageHookKeys {
+			h, ok := c.decl[key].(map[string]any)
+			if !ok {
+				continue
+			}
+			file, ok := hookFileShapeAccepted(h["file"])
+			if !ok || !isStorageHookFileUnderOutputDir(file, m["outputDir"]) {
+				continue
+			}
+			at := childField(childField(childField("storage.collections", c.name), key), "file")
+			out = append(out, newFinding(at, fmt.Sprintf(
+				"%s %q is inside the build output (outputDir) — a hook must be a committed source file of "+
+					"the bundle, shipped verbatim, so its sha256 can be checked at submit", at, boundKey(file))))
 		}
-		file, ok := hookFileShapeAccepted(h["file"])
-		if !ok || !isStorageHookFileUnderOutputDir(file, m["outputDir"]) {
-			continue
-		}
-		at := childField(childField(childField("storage.collections", c.name), "hook"), "file")
-		out = append(out, newFinding(at, fmt.Sprintf(
-			"%s %q is inside the build output (outputDir) — a hook must be a committed source file of "+
-				"the bundle, shipped verbatim, so its sha256 can be checked at submit", at, boundKey(file))))
 	}
 	return out
 }
+
+// storageHookKeys are a collection's two hook keys, in the server's parse order
+// (STORAGE_HOOK_KEY_OF): the write `hook`, then the `readHook`.
+var storageHookKeys = []string{"hook", "readHook"}
 
 // storageDeclarationChecks reports the declaration refusals the schema admits
 // and the server keeps refusing: the two import rules (storageImportChecks), a

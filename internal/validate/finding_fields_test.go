@@ -199,9 +199,14 @@ func findingFieldLedger() []fieldExpectation {
 		{".hook is in a limited rollout", "storage.collections.cov_hook.hook",
 			"the hook as a whole is what the rollout gates; its remedy (keep the approved one, or " +
 				"remove it) is an edit to this key"},
-		{"is inside the build output (outputDir)", "storage.collections.cov_hook_out.hook.file",
+		{".readHook is not available yet", "storage.collections.cov_read_hook.readHook",
+			"the remedy is to delete this key from the collection, as the server's message says"},
+		{"cov_hook_out.hook.file \"dist/guard.js\" is inside the build output (outputDir)", "storage.collections.cov_hook_out.hook.file",
 			"the refused VALUE is the hook's file; outputDir is deliberate (the build needs it), so the " +
 				"file is what moves — and the server's message names `.file`"},
+		{"cov_read_out.readHook.file \"dist/view.js\" is inside the build output (outputDir)", "storage.collections.cov_read_out.readHook.file",
+			"same refusal for the read hook: its file is what moves, and the server's message names " +
+				"`.readHook.file`"},
 		{`cov_dup.marks: marks were removed`, "storage.collections.cov_dup.marks",
 			"counters, marks and write \"none\" were removed (civitai #10391): the remedy is to delete " +
 				"the declaring key, so the finding names that key, as the server's message does"},

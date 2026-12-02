@@ -1240,6 +1240,8 @@ func fieldCoverageCorpus() []fieldFixture {
 			    "cov_extends": {"visibility": "private", "extends": {"from": "other-game", "collection": "saves"}},
 			    "cov_hook": {"visibility": "private", "hook": {"file": "hooks/guard.js", "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
 			    "cov_hook_out": {"visibility": "private", "hook": {"file": "dist/guard.js", "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
+			    "cov_read_hook": {"visibility": "private", "readHook": {"file": "hooks/view.js", "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
+			    "cov_read_out": {"visibility": "private", "readHook": {"file": "dist/view.js", "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
 			    "cov_dup": {"visibility": "shared", "write": "none", "counters": ["n"], "marks": ["n"]}
 			  }}
 			}`},
