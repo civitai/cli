@@ -7,6 +7,7 @@ import (
 	"image"
 	_ "image/jpeg" // register JPEG DecodeConfig
 	_ "image/png"  // register PNG DecodeConfig
+	"strings"
 )
 
 // ImageInfo is the minimal media metadata the full-resolution persist path
@@ -14,7 +15,53 @@ import (
 type ImageInfo struct {
 	Width    int
 	Height   int
-	MimeType string // "image/png" | "image/jpeg" | "image/webp"
+	MimeType string // "image/png" | "image/jpeg" | "image/webp" | a cover's "video/mp4" | "video/webm"
+}
+
+// IsVideo reports a cover VIDEO (SniffCoverVideo), whose Width/Height are not
+// read locally — the platform measures them from the stored file.
+func (i ImageInfo) IsVideo() bool { return strings.HasPrefix(i.MimeType, "video/") }
+
+// mp4Brands are the ISO-BMFF brands the platform accepts as MP4 (its own
+// image-magic-bytes MP4_BRANDS): a QuickTime `qt  ` file is not one of them.
+var mp4Brands = map[string]bool{"isom": true, "iso2": true, "mp41": true, "mp42": true, "avc1": true, "dash": true, "M4V ": true}
+
+// SniffCoverVideo returns "video/mp4" or "video/webm" when data begins with that
+// container's signature — an MP4 `ftyp` box with an accepted major or compatible
+// brand, or an EBML header with `webm` in its first 64 bytes (the platform's own
+// rule) — and "" otherwise. It reads
+// the header only; whether the file decodes, and how long it runs, is the
+// platform's measurement.
+func SniffCoverVideo(data []byte) string {
+	if len(data) >= 12 && string(data[4:8]) == "ftyp" {
+		size := int(binary.BigEndian.Uint32(data[0:4]))
+		end := size
+		if end > len(data) {
+			end = len(data)
+		}
+		if end > 16+4*16 {
+			end = 16 + 4*16
+		}
+		if mp4Brands[string(data[8:12])] {
+			return "video/mp4"
+		}
+		for i := 16; i+4 <= end; i += 4 {
+			if mp4Brands[string(data[i:i+4])] {
+				return "video/mp4"
+			}
+		}
+		return ""
+	}
+	if len(data) >= 4 && bytes.Equal(data[0:4], []byte{0x1a, 0x45, 0xdf, 0xa3}) {
+		head := data
+		if len(head) > 64 {
+			head = head[:64]
+		}
+		if bytes.Contains(head[4:], []byte("webm")) {
+			return "video/webm"
+		}
+	}
+	return ""
 }
 
 // DecodeImageInfo reads width/height/MIME from an image HEADER without a full

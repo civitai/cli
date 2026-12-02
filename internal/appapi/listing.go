@@ -872,10 +872,15 @@ func (c *Client) IngestAssetFullRes(ctx context.Context, data []byte, info Image
 	}
 	in := map[string]any{
 		"url":       id,
-		"width":     info.Width,
-		"height":    info.Height,
 		"mimeType":  info.MimeType,
 		"sizeBytes": len(data),
+	}
+	// A cover video's dimensions are not read locally (ImageInfo.IsVideo): send none
+	// rather than zeros, which the persist schema would refuse. The platform measures
+	// every value it stores from the uploaded bytes either way.
+	if !info.IsVideo() {
+		in["width"] = info.Width
+		in["height"] = info.Height
 	}
 	// persistListingAssetImage returns `{ imageId: number }` (offsite-listing.service.ts)
 	// — an OBJECT, not a bare number.
