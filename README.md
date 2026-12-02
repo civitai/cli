@@ -818,6 +818,19 @@ inline flag like `(?i)`), and a pattern it says nothing about is not proven vali
 civitai.com decides at submit, including its check for catastrophic
 backtracking, which has no local counterpart.
 
+**Build check.** Once those pass, `validate` — and `submit`, before it uploads
+— runs the platform build's own install for the package manager `buildCommand`
+selects, in a temp copy of the bundle (your tree is not touched):
+`npm ci --dry-run --ignore-scripts`,
+`pnpm install --frozen-lockfile --lockfile-only --ignore-scripts`, or yarn's
+frozen (yarn 1) / immutable (yarn 2+) install. A lockfile out of sync with
+`package.json` fails, quoting the tool's error lines: run the install and commit
+the lockfile it writes. `--build` also runs the full install and `buildCommand`
+and checks the output has an `index.html`. With no node or package manager, no
+registry, or a timeout, the check is skipped with a warning — the server builds
+the app either way. `--skip-build-check` turns it off; `--json` reports it as
+`buildCheck`.
+
 📖 **What each of those checks actually proves, the lockfile rule in full, the
 two tiers of the `BLOCK_READY` advisory, and the `--json` result shape:
 [What `civitai app validate` proves](https://developer.civitai.com/apps/guide/validate).**

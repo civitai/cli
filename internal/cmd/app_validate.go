@@ -1,9 +1,12 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"io"
 
+	"github.com/civitai/cli/internal/buildcheck"
+	"github.com/civitai/cli/internal/manifest"
 	"github.com/civitai/cli/internal/ui"
 	"github.com/civitai/cli/internal/validate"
 	"github.com/spf13/cobra"
@@ -12,6 +15,8 @@ import (
 func newAppValidateCmd() *cobra.Command {
 	var strict bool
 	var jsonOut bool
+	var fullBuild bool
+	var skipBuildCheck bool
 	cmd := &cobra.Command{
 		Use:   "validate [dir]",
 		Short: "Validate block.manifest.json against the App schema",
@@ -59,6 +64,21 @@ plus the ported semantic rules and structural checks:
     is not a fix — run the package manager and commit what it writes. A lockfile
     that cannot be read (or is implausibly large) is left alone rather than
     reported.
+
+When those checks pass it runs the BUILD CHECK: the platform build's own
+install for that package manager, in a temp copy of the bundle app submit
+uploads (your tree and node_modules are not touched). By default it checks
+that the lockfile matches package.json without installing:
+  npm   npm ci --dry-run --ignore-scripts
+  pnpm  pnpm install --frozen-lockfile --lockfile-only --ignore-scripts
+  yarn  the build's own install: yarn 1 --frozen-lockfile, yarn 2+ --immutable
+A failure fails validation and quotes the tool's error lines; for a lockfile
+that is out of sync, run the install (npm install, pnpm install, yarn install)
+and commit the lockfile it writes. --build also runs the full install and the
+buildCommand, and checks the output directory has an index.html. When node or
+the package manager is not installed, the registry cannot be reached, or the
+check times out, it is skipped with a warning: the server builds the app
+either way. --skip-build-check skips it.
 
 It also emits non-fatal WARNINGS the schema can't catch as hard errors:
   - money-path footguns (e.g. a budgeted page with no page.buzzBudgetPerGen)
@@ -112,7 +132,8 @@ Defaults to the current directory.`,
 		Example: `  civitai app validate            # the current directory
   civitai app validate ./my-block
   civitai app validate --strict   # treat warnings as failures
-  civitai app validate --json     # raw JSON result (scriptable)`,
+  civitai app validate --json     # raw JSON result (scriptable)
+  civitai app validate --build    # also run the platform's install + build locally`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			dir := "."
@@ -143,21 +164,56 @@ Defaults to the current directory.`,
 				return err
 			}
 
+			// The BUILD CHECK runs only on a project the static checks passed:
+			// a missing or non-lockfile lockfile is already reported above, and
+			// running the package manager over it would only stack its error on
+			// top. It runs the recipe's install (internal/buildcheck), so it is
+			// skipped — with a warning — when that cannot run here.
+			runCheck := res.OK() && !skipBuildCheck
+
 			// JSON mode: emit the full structured result to stdout (so an agent
 			// can parse failures), then preserve the same non-zero exit the text
 			// path uses (hard errors always fail; warnings fail only --strict).
 			if jsonOut {
-				ok := res.OK() && !(strict && res.HasWarnings())
+				errs := issues(res.Errors)
+				var bc map[string]any
+				buildFailed := false
+				if runCheck {
+					m, err := manifest.Load(dir)
+					if err != nil {
+						return err
+					}
+					mode := buildcheck.Quick
+					if fullBuild {
+						mode = buildcheck.Full
+					}
+					ctx := cmd.Context()
+					if ctx == nil {
+						ctx = context.Background()
+					}
+					r := runBuildCheckFn(ctx, dir, m, mode)
+					if r.Status != buildcheck.NotApplicable {
+						bc = buildCheckJSON(r)
+					}
+					if r.Status == buildcheck.Failed {
+						buildFailed = true
+						errs = append(errs, buildCheckIssue(r))
+					}
+				}
+				ok := res.OK() && !buildFailed && !(strict && res.HasWarnings())
 				payload := map[string]any{
 					"ok":       ok,
 					"dir":      dir,
-					"errors":   issues(res.Errors),
+					"errors":   errs,
 					"warnings": issues(res.Warnings),
+				}
+				if bc != nil {
+					payload["buildCheck"] = bc
 				}
 				if err := writeJSON(out, payload); err != nil {
 					return err
 				}
-				if !res.OK() {
+				if !res.OK() || buildFailed {
 					return fmt.Errorf("validation failed")
 				}
 				if strict && res.HasWarnings() {
@@ -178,6 +234,17 @@ Defaults to the current directory.`,
 				return fmt.Errorf("validation failed")
 			}
 
+			if runCheck {
+				m, err := manifest.Load(dir)
+				if err != nil {
+					return err
+				}
+				if r := buildCheck(cmd, dir, m, fullBuild); r.Status == buildcheck.Failed {
+					printWarnings(errw, res)
+					return fmt.Errorf("validation failed")
+				}
+			}
+
 			// Warnings: print to stderr, fail only under --strict.
 			if res.HasWarnings() {
 				printWarnings(errw, res)
@@ -194,6 +261,9 @@ Defaults to the current directory.`,
 	}
 	cmd.Flags().BoolVar(&strict, "strict", false, "treat warnings as failures (non-zero exit)")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "emit the validation result as JSON (scriptable)")
+	cmd.Flags().BoolVar(&fullBuild, "build", false, "also run the platform's full install and buildCommand, in a temp copy of the bundle")
+	cmd.Flags().BoolVar(&skipBuildCheck, "skip-build-check", false, "skip the build check (the lockfile/install check; the server still verifies the build)")
+	cmd.MarkFlagsMutuallyExclusive("build", "skip-build-check")
 	return cmd
 }
 

@@ -299,6 +299,7 @@ func newAppSubmitCmd() *cobra.Command {
 	var allowIncompleteListing bool
 	var allowOutdatedSDK bool
 	var allowUnmergedPlatformUpdate bool
+	var bc submitBuildCheckOpts
 
 	cmd := &cobra.Command{
 		Use:   "submit [dir]",
@@ -453,6 +454,20 @@ Platform updates from Civitai staff:
   sent with the submission and recorded for the moderator who reviews it.
   A server without platform updates prints nothing.
 
+Build check:
+  Before anything is uploaded, submit runs the same BUILD CHECK as
+  ` + "`civitai app validate`" + `: the platform build's own install for the package
+  manager buildCommand selects, in a temp copy of the bundle (npm: npm ci
+  --dry-run --ignore-scripts; pnpm: pnpm install --frozen-lockfile
+  --lockfile-only --ignore-scripts; yarn: the build's frozen/immutable
+  install). When it fails, submit REFUSES and quotes the tool's error — for an
+  out-of-sync lockfile, run the install and commit the lockfile it writes.
+  --build also runs the full install and buildCommand first. With node or the
+  package manager missing, the registry unreachable, or a timeout, it warns and
+  continues. --skip-build-check submits without it; the server still builds
+  the app and reports a failure. It runs again after a platform update is
+  merged. Not run under --package-only.
+
 Storage migration notes:
   An app that declares App Storage collections is checked by the SERVER
   against the previous approved version. An accepted submit prints the
@@ -471,6 +486,8 @@ Defaults to the current directory.`,
   civitai app submit --allow-incomplete-listing  # submit before the store listing is finished
   civitai app submit --allow-outdated-sdk        # submit on an SDK below the platform minimum
   civitai app submit --allow-unmerged-platform-update  # submit without a pending staff update
+  civitai app submit --build            # run the platform's full install + build locally first
+  civitai app submit --skip-build-check # submit without the local build check (the server still builds it)
   civitai app submit -o my-block.zip ./my-block`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -528,6 +545,19 @@ Defaults to the current directory.`,
 			m, err := manifest.Load(dir)
 			if err != nil {
 				return err
+			}
+
+			// 1b. BUILD CHECK (internal/buildcheck): the platform build's own
+			// install, run against a temp copy of the bundle, so a lockfile that
+			// does not match package.json is refused HERE rather than failing
+			// the server build after a submit. Local only (it never calls the
+			// Civitai API), so it sits before the confirmation prompt with the
+			// other local gates. Not on --package-only, which never submits and
+			// is how an author inspects a bundle.
+			if !packageOnly {
+				if err := submitBuildCheck(cmd, dir, m, bc); err != nil {
+					return err
+				}
 			}
 
 			// No `repository` in the manifest: say so on every path that got
@@ -724,7 +754,7 @@ Defaults to the current directory.`,
 					// manifest (an update may change it), the validation verdict,
 					// the lockfile and the commit the provenance names. Re-read
 					// each, and re-run the guards whose input could have changed.
-					if m, prov, err = afterPlatformUpdateMerge(ctx, cmd, client, dir, m, prov, skipValidate, allowDirty, allowDowngrade, allowOutdatedSDK); err != nil {
+					if m, prov, err = afterPlatformUpdateMerge(ctx, cmd, client, dir, m, prov, skipValidate, allowDirty, allowDowngrade, allowOutdatedSDK, bc); err != nil {
 						return err
 					}
 				}
@@ -820,7 +850,7 @@ Defaults to the current directory.`,
 						// by the server's: explain the refusal as it is.
 						return false, nil
 					}
-					m2, prov2, err := afterPlatformUpdateMerge(ctx, cmd, client, dir, m, prov, skipValidate, allowDirty, allowDowngrade, allowOutdatedSDK)
+					m2, prov2, err := afterPlatformUpdateMerge(ctx, cmd, client, dir, m, prov, skipValidate, allowDirty, allowDowngrade, allowOutdatedSDK, bc)
 					if err != nil {
 						return true, err
 					}
@@ -871,6 +901,9 @@ Defaults to the current directory.`,
 		"submit even when the lockfile installs @civitai/sdk or @civitai/blocks-react below the platform minimum (the override is shown to the moderator); does not apply to apps that declare storage, which need @civitai/sdk "+StorageSDKMinimum+" or later")
 	cmd.Flags().BoolVar(&allowUnmergedPlatformUpdate, "allow-unmerged-platform-update", false,
 		"submit without merging pending platform updates from Civitai staff (the bundle will not contain them; the override is recorded for the moderator)")
+	cmd.Flags().BoolVar(&bc.full, "build", false, "run the platform's full install and buildCommand locally (in a temp copy of the bundle) before submitting")
+	cmd.Flags().BoolVar(&bc.skip, "skip-build-check", false, "submit without the local build check (the server still verifies the build)")
+	cmd.MarkFlagsMutuallyExclusive("build", "skip-build-check")
 	return cmd
 }
 
@@ -879,7 +912,7 @@ Defaults to the current directory.`,
 // the version moved, the SDK floor, and the provenance (HEAD is now the merge).
 // The slug may not change: everything above was asked about the old one.
 func afterPlatformUpdateMerge(ctx context.Context, cmd *cobra.Command, client *appapi.Client, dir string, m *manifest.Manifest, prov appapi.Provenance,
-	skipValidate, allowDirty, allowDowngrade, allowOutdatedSDK bool) (*manifest.Manifest, appapi.Provenance, error) {
+	skipValidate, allowDirty, allowDowngrade, allowOutdatedSDK bool, bc submitBuildCheckOpts) (*manifest.Manifest, appapi.Provenance, error) {
 	errw := cmd.ErrOrStderr()
 	if !skipValidate {
 		res, err := validate.Dir(dir)
@@ -900,6 +933,15 @@ func afterPlatformUpdateMerge(ctx context.Context, cmd *cobra.Command, client *a
 	}
 	if !appapi.SameSlug(m2.BlockID, m.BlockID) {
 		return nil, prov, fmt.Errorf("the platform update changed blockId from %q to %q; refusing to submit — check the merge", m.BlockID, m2.BlockID)
+	}
+	// A platform update is typically an SDK bump: it rewrites package.json AND
+	// the lockfile, so the build check's earlier verdict is about a tree that
+	// is gone. Run it again on the merged one.
+	// --skip-build-check already said so once, before the merge.
+	if !bc.skip {
+		if err := submitBuildCheck(cmd, dir, m2, bc); err != nil {
+			return nil, prov, err
+		}
 	}
 	if m2.Version != m.Version {
 		if err := checkVersionNotRegression(ctx, client.ListSubmissions, errw, m2.BlockID, m2.Version, allowDowngrade); err != nil {

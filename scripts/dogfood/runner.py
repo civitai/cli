@@ -663,6 +663,10 @@ GATED_FLAGS = {
     "allow-outdated-sdk": "bool",
     # `app submit`'s waiver for an unmerged staff platform update. Consumes nothing.
     "allow-unmerged-platform-update": "bool",
+    # `app validate`/`app submit`'s pre-submit build check: --build runs the full
+    # install and build, --skip-build-check skips the check. Both consume nothing.
+    "build": "bool",
+    "skip-build-check": "bool",
     # `app listing set-icon|set-cover --red`: picks the civitai.red override slot.
     # It consumes nothing (the file stays positional).
     "red": "bool",
