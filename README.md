@@ -808,7 +808,7 @@ for the storage ones. The storage features civitai.com does not accept yet
 are also warnings: the server refuses them at submit today, but enables each
 with a server-side switch, so an installed CLI must not refuse them outright.
 A permission `hook`, a `readHook` and an `extends` are warnings too: each is in
-a limited rollout, and civitai.com refuses a new (or, for a hook, changed) one
+a limited rollout, and civitai.com refuses a new (or, for a hook or read hook, changed) one
 unless it has enabled that feature for the submitting account, which the CLI
 cannot see. A hook or read hook whose `file` is inside `outputDir` is an error,
 as it is on the server.

@@ -35,7 +35,8 @@ func hookDecl(file string) string {
 	return `{"visibility":"private","hook":{"file":"` + file + `","sha256":"` + testHookSHA + `"}}`
 }
 
-// rolloutWarnings returns the hook-rollout advisories among fs.
+// rolloutWarnings returns the per-account rollout advisories among fs (hook,
+// readHook, extends and erase).
 func rolloutWarnings(fs []Finding) []Finding {
 	var out []Finding
 	for _, f := range fs {

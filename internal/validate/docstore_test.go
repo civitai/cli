@@ -277,7 +277,8 @@ func TestStorageScopeRulesRunPastAFeatureGateWarning(t *testing.T) {
 // the server refuses. The weekly re-vendor copies the server's schema in; when
 // the server enables a feature its description changes, this goes red on that
 // PR, and whoever lands it removes the matching warning in storagemanifest.go
-// in the same change.
+// (or converts it to a per-account rollout warning, as `hook`, `readHook` and
+// `extends` were) in the same change.
 //
 // Every sentence is pinned WHOLE (whitespace-normalised): the claim is
 // machine-read, so a reword is a change to re-read, not noise to tolerate.
@@ -398,9 +399,12 @@ func TestStorageFeatureGateOrderMirrorsTheServer(t *testing.T) {
 // outside the `app-blocks-storage-extensions` cohort is refused
 // `extends_not_in_cohort` at submit. The CLI cannot see the cohort, so it warns,
 // never errors: the rule is the vendored schema's extends sentence, the remedy
-// the refusal's. The server's covering-import check runs at submit, past what
-// validate mirrors, so no import is declared here. The message is a LITERAL, not
-// built from storageRolloutWarning.
+// the refusal's. No import is declared here: the server's cross-field extends
+// rules (`extends_import_missing`, `extends_import_readwrite`, `extends_limit`
+// in parseManifestStorage) are NOT mirrored by validate yet, so this manifest
+// draws only the rollout warning locally while civitai.com would also refuse it
+// `extends_import_missing`. The message is a LITERAL, not built from
+// storageRolloutWarning.
 func TestStorageExtendsRolloutIsAWarning(t *testing.T) {
 	const at = "storage.collections.game_notes.extends"
 	twin := manifestOnlyResult(t, docManifest(oneCollection("game_notes", `{"visibility":"private"}`), "apps:storage"))

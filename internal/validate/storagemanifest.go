@@ -198,6 +198,11 @@ func storageReadHookRolloutWarning(at string) string {
 // needs the submitting account in the `app-blocks-storage-extensions` cohort
 // (storage-extends.ts, `extends_not_in_cohort`). A changed one is refused
 // `extends_immutable` before the cohort is consulted, so only a new one reaches it.
+// The server consults the cohort only when the manifest parsed clean, including
+// its cross-field extends rules (`extends_import_missing`,
+// `extends_import_readwrite`, `extends_limit`), which validate does NOT mirror
+// yet — so this warning can fire on a manifest the server refuses for one of
+// those first.
 func storageExtendsRolloutWarning(at string) string {
 	return storageRolloutWarning(at,
 		"a new `extends` is refused at submit, on the git-push path and at approve unless the platform "+
@@ -364,7 +369,9 @@ func jsonQuote(s string) string {
 }
 
 // extendsGateApplies mirrors the server reaching its extends cohort check
-// (`extends_not_in_cohort`; `extends_not_available` while the switch was off):
+// (`extends_not_in_cohort`; `extends_not_available` while the switch was off)
+// as far as the per-collection parse goes — the cross-field import/limit rules
+// that also stand in front of it are not mirrored (storageExtendsRolloutWarning):
 // `extends` is an object holding only `from` and `collection`, each
 // well-formed (parseExtendsShape), on a private collection whose kind is not
 // "log" and that declares no keyedBy.
