@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -77,6 +78,12 @@ repositories only), the detail view says "Submitted by a GitHub Actions run of
 <repository> @ <tag> (<sha7>)" and --json carries it as actionsRunSource. That
 names the run that SUBMITTED; it does not show the bundle was built from that
 commit.
+
+A PENDING submission's detail view shows its review build (every version is
+built before a moderator reviews it): the server's state (checking, passed or
+failed), headline and guidance and, when the app's own build failed, the failed
+step, the build output and the next step. --json carries the server's
+"reviewBuild" value unchanged (null when the submission is not pending).
 
 Note: a submission's <blockId>.civit.ai surface only serves AFTER it is approved
 and deployed (deployState 'live').`,
@@ -512,7 +519,14 @@ func printSubmissionDetail(w io.Writer, s *appapi.Submission, live *appapi.Submi
 		deployCell += " (superseded: a later deploy is serving, see Live submission below)"
 	}
 	fmt.Fprintf(tw, "Deploy state:\t%s\n", deployCell)
-	if s.DeployDetail != nil && *s.DeployDetail != "" {
+	// 🔴 THE RAW deployDetail LINE GIVES WAY TO THE REVIEW-BUILD BLOCK. For a
+	// pending row the server's deployDetail is the build gate's JSON, which
+	// printed as one unreadable line; reviewBuild is the server's author-facing
+	// reading of that same JSON (civitai/civitai#11384), rendered below by
+	// printReviewBuild. A server without the field, a non-pending row (null) or
+	// an undecodable value leaves rb nil, and the line prints exactly as before.
+	rb := s.ReviewBuild()
+	if rb == nil && s.DeployDetail != nil && *s.DeployDetail != "" {
 		fmt.Fprintf(tw, "Deploy detail:\t%s\n", safeTermSingle(*s.DeployDetail))
 	}
 	// The provenance the submitting client claimed (#411). The FULL sha here —
@@ -540,6 +554,7 @@ func printSubmissionDetail(w io.Writer, s *appapi.Submission, live *appapi.Submi
 	} else if s.SourceCommit != nil && *s.SourceCommit != "" {
 		fmt.Fprintf(w, "  %s\n", sourceClaimNote)
 	}
+	printReviewBuild(w, rb)
 
 	// 🔴 THE FIVE SURFACES BELOW ARE NOT CELLS. Four were UNGATED UNTIL
 	// civitai/cli#552's follow-up; the fifth (the block id in the not-this-row
@@ -599,6 +614,63 @@ func printSubmissionDetail(w io.Writer, s *appapi.Submission, live *appapi.Submi
 		fmt.Fprintf(lt, "  Live at:\t%s\n", safeTermSingle(*live.LiveURL))
 	}
 	_ = lt.Flush()
+}
+
+// reviewBuildFailed is the server's ReviewBuildAuthorState for a build that
+// failed because of the APP (civitai/civitai#11384). It is the only state with
+// a step and an excerpt, and the only one where the author has something to do:
+// a platform-side failure and a retry both read as "checking" on the wire, with
+// the server's own guidance saying nothing needs changing.
+const reviewBuildFailed = "failed"
+
+// reviewBuildNextStep is the CLI's one-line next step for an app-caused build
+// failure. The server's guidance (printed above it) says the same in product
+// words; this names the command. "Replaces" is the server's rule: a new
+// submission replaces the author's own build-failed version.
+const reviewBuildNextStep = "Next: fix it and submit a new version with %s (it replaces this one).\n"
+
+// printReviewBuild renders the server's `reviewBuild` view under the detail
+// table: state, headline, the failed step, the server's guidance, the build-log
+// excerpt and, for an app-caused failure, the next step. rb == nil prints
+// nothing (see appapi.Submission.ReviewBuild for when it is nil).
+//
+// 🔴 EVERY STRING HERE IS SERVER TEXT, AND THE EXCERPT IS THE APP'S OWN BUILD
+// OUTPUT — the most attacker-shaped text this command prints, since an author
+// (or a dependency's install script) chooses every byte of it. The server
+// already removes escape sequences and control characters and redacts
+// credentials before it stores the excerpt (civitai: build-failure-reason.ts);
+// the strip here is this CLI's own floor, the same one every other server field
+// gets, not a second opinion on the server's. So the split is the one printSubmissionDetail uses for the rejection
+// reason: single-line fields get safeTermSingle; the excerpt, multi-line by
+// design, gets safeTerm (the escape class goes, line breaks stay) plus
+// indentContinuation, so no line of it can start at column zero and pass as a
+// line this CLI wrote. Same residual as the rejection reason: a line longer
+// than the terminal still soft-wraps to column zero.
+func printReviewBuild(w io.Writer, rb *appapi.ReviewBuild) {
+	if rb == nil {
+		return
+	}
+	fmt.Fprintf(w, "\nReview build: %s\n", safeTermSingle(rb.State))
+	if rb.Headline != "" {
+		fmt.Fprintf(w, "  %s\n", safeTermSingle(rb.Headline))
+	}
+	if rb.FailedStepLabel != nil && *rb.FailedStepLabel != "" {
+		fmt.Fprintf(w, "  Failed step: %s\n", safeTermSingle(*rb.FailedStepLabel))
+	}
+	if rb.Guidance != "" {
+		fmt.Fprintf(w, "  %s\n", safeTermSingle(rb.Guidance))
+	}
+	// Trailing line breaks would print as blank indented lines, and an excerpt
+	// that is nothing but control runes and whitespace says nothing; leading
+	// lines are kept because they are the log's own layout. The strip happens
+	// inside the indentContinuation call, where its ledger looks for it.
+	if rb.Excerpt != nil && strings.TrimSpace(safeTerm(*rb.Excerpt)) != "" {
+		fmt.Fprintf(w, "  Build output:\n    %s\n",
+			indentContinuation(safeTerm(strings.TrimRight(*rb.Excerpt, "\r\n")), "    "))
+	}
+	if rb.State == reviewBuildFailed {
+		fmt.Fprintf(w, "  "+reviewBuildNextStep, ui.For(w).Code("civitai app submit"))
+	}
 }
 
 // deployLabel renders a possibly-null deployState; null means "no Phase-2 deploy

@@ -175,6 +175,11 @@ var safeTermCoveredBy = map[string]safeTermCoverage{
 			"URL, and the block id in the not-live sentence and in the not-this-row sentence (#795) — are " +
 			"killed by TestGatedRenderersDoNotForgeOutsideTheirTable instead; the first four were ungated " +
 			"while this row read as coverage of the whole function, which is why both tests are named here"},
+	"printReviewBuild": {"TestAppStatusReviewBuildExcerptCannotCarryControlBytes",
+		"`app status`'s review-build block: the server's state, headline, failed step and guidance " +
+			"(single-line), and the build-log excerpt — the app's own build output, multi-line, " +
+			"safeTerm + indentContinuation like the rejection reason. The named test drives the EXCERPT; the " +
+			"four single-line gates are killed by TestAppStatusReviewBuildSingleLineFieldsCannotForgeALine"},
 	"actionsRunLine": {"TestActionsRunLineCannotBeForged",
 		"`app status <blockId>`: the recorded GitHub Actions run's repository, tag and abbreviated sha, " +
 			"printed below the detail table"},

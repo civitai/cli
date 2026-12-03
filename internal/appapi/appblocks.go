@@ -190,6 +190,49 @@ type Submission struct {
 	// `omitempty` so `--json` against a server without the field, or for a row
 	// with no run, is byte-identical to what it was before the field existed.
 	ActionsRunSource *ActionsRunSource `json:"actionsRunSource,omitempty"`
+	// ReviewBuildRaw is the server's `reviewBuild`: what the AUTHOR is told
+	// about a pending version's review build (civitai/civitai#11384,
+	// src/shared/utils/review-build-author-view.ts). The server sends an object
+	// for a pending row, `null` for every other row, and nothing at all when it
+	// predates the field.
+	//
+	// 🔴 KEPT AS RAW BYTES, NOT A TYPED STRUCT, FOR TWO REASONS. (1) `--json`
+	// carries it through as the server sent it: absent stays absent (omitempty
+	// on an empty RawMessage), `null` stays `null`, and a key a later server
+	// adds survives, none of which a typed pointer can do. (2) A malformed value
+	// (a string where an object was expected) cannot fail the decode of the
+	// whole row, which on the `?id=` path would turn a status read into an
+	// error. The human renderer decodes it through ReviewBuild and falls back
+	// to the old output when it does not decode.
+	ReviewBuildRaw json.RawMessage `json:"reviewBuild,omitempty"`
+}
+
+// ReviewBuild mirrors the server's ReviewBuildAuthorView: `state` is
+// checking | passed | failed today; failedStepLabel and excerpt are set only
+// for `failed`, and the excerpt is the app's OWN build output (redacted by the
+// server, otherwise app-controlled text).
+type ReviewBuild struct {
+	State           string  `json:"state"`
+	Headline        string  `json:"headline"`
+	Guidance        string  `json:"guidance"`
+	FailedStepLabel *string `json:"failedStepLabel"`
+	Excerpt         *string `json:"excerpt"`
+}
+
+// ReviewBuild decodes ReviewBuildRaw. It returns nil when the server sent no
+// view (field absent, or `null` for a row that is not pending), when the value
+// does not decode as an object, or when it carries no state: every one of
+// those means "nothing to show", and the caller prints what it printed before
+// the field existed.
+func (s *Submission) ReviewBuild() *ReviewBuild {
+	if s == nil || len(s.ReviewBuildRaw) == 0 {
+		return nil
+	}
+	var rb *ReviewBuild
+	if err := json.Unmarshal(s.ReviewBuildRaw, &rb); err != nil || rb == nil || rb.State == "" {
+		return nil
+	}
+	return rb
 }
 
 // ActionsRunSource mirrors the server's `actionsRunSource` object on a
