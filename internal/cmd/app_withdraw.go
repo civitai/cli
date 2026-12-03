@@ -80,8 +80,9 @@ func newAppWithdrawCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "withdraw [pubreq-id]",
 		Short: "Withdraw your own pending App submission",
-		Long: `Withdraw your own pending App submission so you can resubmit a new bundle
-for the same slug.
+		Long: `Withdraw your own pending App submission. To UPDATE a version that is still in
+review, do not withdraw it: raise the version and run civitai app submit again,
+which replaces the version in review and keeps its store listing.
 
 🔴 THIS IS NOT A FREE REPAIR —
 ` + strings.Join(wrapRunes(withdrawDiscardsListing+".", 78), "\n") + `

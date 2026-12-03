@@ -138,6 +138,8 @@ var exitCodeDocs = []ExitCodeDoc{
 			// path is well-formed) and the PROJECT is wrong relative to what is
 			// published. Pinned by TestVersionRegressionExitsGeneric.
 			"A **version regression** lands here for the same reason: `civitai app submit` refuses when the manifest version is not strictly **above the highest approved version** of that app, because approving an older (or identical) version replaces the newer live deployment. Nothing about the invocation is wrong, so it is a verdict about the project, not a `2`. `--allow-downgrade` is the deliberate-rollback escape hatch, and the guard is skipped entirely by `--package-only` or a run with no token — neither reaches the server.",
+			// A resubmit of the version already in review: same project-not-invocation argument.
+			"A **resubmit of the version already in review** lands here too: when your own version of the app is waiting for review, `civitai app submit` refuses a manifest declaring that same version and names the next patch to set, because the new submit replaces the one in review and two submissions of one version cannot be told apart. Like the version guard it reads `GET /api/v1/blocks/submissions` and is skipped by `--package-only` or a run with no token; a read that fails warns and the submit goes ahead.",
 			// 🔴 ADDED for the dirty-work-tree guard (issue #411). Same code and
 			// the same argument as the version regression above it: the
 			// invocation is well-formed and the PROJECT is wrong — here, its

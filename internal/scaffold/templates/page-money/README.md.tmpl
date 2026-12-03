@@ -853,13 +853,9 @@ today**; you cannot approve your own app. Track it with `civitai app status`.
   **full-scope personal API key** (a **default** `civitai login` token mints
   read-only and can't spend); confirm with
   `civitai buzz` / `civitai whoami`. See the live-mode prerequisite above.
-- Need to change the bundle while a request is still `pending`? **Withdraw your
-  own pending submission** and resubmit a different one:
-
-  ```bash
-  civitai app withdraw <pubreq-id>   # the pubreq id from `civitai app status`
-  ```
-
-  Only a `pending` request can be withdrawn (an already-approved/rejected one
-  cannot). Withdrawing is idempotent and frees the slug so a fresh
-  `civitai app submit` can take its place.
+- Need to change the bundle while a request is still `pending`? **Raise the
+  version in `block.manifest.json` and submit again** — the new submit replaces
+  your own version in review and keeps its store listing and media. Do not
+  withdraw it first: withdrawing a first version deletes its store listing.
+  (`civitai app withdraw <pubreq-id>` is for abandoning a submission, not for
+  updating one.)
