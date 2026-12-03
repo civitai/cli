@@ -93,8 +93,9 @@ func TestStorageHookRolloutIsAWarning(t *testing.T) {
 				t.Fatalf("want exactly 1 warning, got %d:%s", len(res.Warnings), describe(res.Warnings))
 			}
 			at := "storage.collections." + tc.collection + ".hook"
-			want := at + " is in a limited rollout: civitai.com accepts a new or changed hook only from " +
-				"authors the rollout includes, and refuses it otherwise. If submit refuses it, keep the " +
+			want := at + " is in a limited rollout: a new or changed hook is refused at submit, on the " +
+				"git-push path and at approve unless the platform has enabled hooks for the account that " +
+				"submitted the version; a hook kept exactly as approved is accepted. If submit refuses it, keep the " +
 				"approved hook or remove hook (the collection schema still applies). It is a warning here, " +
 				"not an error, because whether this account is in the rollout, and whether the hook is new " +
 				"or changed since the approved version, is known only to civitai.com."

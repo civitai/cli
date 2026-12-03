@@ -804,12 +804,14 @@ from static text; test code (`*.test.*`, `*.spec.*`, files named `fake-*`,
 `test-*` or `mock-*`, and `__tests__/`, `__mocks__/`, `testing/`) is not read
 for the storage ones. The storage features civitai.com does not accept yet
 (`kind` "log", `write` "anyone"/"owner", `ttlSeconds`, `dailyWritesPerAuthor`,
-`registry`, `extends`)
+`registry`)
 are also warnings: the server refuses them at submit today, but enables each
 with a server-side switch, so an installed CLI must not refuse them outright.
-A permission `hook` is a warning too: civitai.com accepts a new or changed hook
-only from authors in its limited rollout, which the CLI cannot see. A hook whose
-`file` is inside `outputDir` is an error, as it is on the server.
+A permission `hook`, a `readHook` and an `extends` are warnings too: each is in
+a limited rollout, and civitai.com refuses a new (or, for a hook, changed) one
+unless it has enabled that feature for the submitting account, which the CLI
+cannot see. A hook or read hook whose `file` is inside `outputDir` is an error,
+as it is on the server.
 A collection's document `schema` is checked against the server's bounds (size,
 depth, pattern count, min above max). Its `pattern`s are JavaScript regular
 expressions with the `u` flag; the CLI warns on the syntax errors of that

@@ -125,7 +125,7 @@ const featureGateSuffix = " civitai.com refuses this at submit today; it is a wa
 	"error, because the platform enables these features with a server-side switch and a CLI already " +
 	"installed must not refuse a manifest the server has started to accept."
 
-// TestStorageFeaturesNotYetAvailableAreWarnings — the seven features the schema
+// TestStorageFeaturesNotYetAvailableAreWarnings — the six features the schema
 // ADMITS (it carries the whole declaration shape) and the server refuses today
 // through APP_STORAGE_ENABLED_FEATURES.
 //
@@ -201,17 +201,6 @@ func TestStorageFeaturesNotYetAvailableAreWarnings(t *testing.T) {
 			server: `storage.collections.public_recipes.registry is not available yet — collections ` +
 				`published to registries arrive in a later phase of App Storage; remove it to keep the ` +
 				`collection on Civitai only.`,
-		},
-		{
-			// civitai #10805. The server's covering-import check runs only once
-			// the switch is on, so no import is declared here.
-			name: "extends", collection: "game_notes",
-			decl:   `{"visibility":"private","extends":{"from":"other-game","collection":"saves"}}`,
-			twin:   `{"visibility":"private"}`,
-			scopes: []string{"apps:storage"},
-			field:  "storage.collections.game_notes.extends",
-			server: `storage.collections.game_notes.extends is not available yet — extensions of ` +
-				`another app's collection arrive in a later phase of App Storage; remove extends for now.`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -343,17 +332,23 @@ func TestVendoredSchemaStillStatesTheFeatureGates(t *testing.T) {
 				"not declare it yet."},
 		{"registry", prop("registry"),
 			"RESERVED — civitai.com refuses this field until publishing to registries is enabled, so do not declare it yet."},
+		// Not gates: `hook` (civitai#8126), `readHook` (civitai #11288) and `extends`
+		// are ON, rolled out per submitting account. Each sentence pins THAT, and is
+		// the `rule` its storageRolloutWarning quotes, so a change to the rollout (or
+		// a revert to RESERVED) re-reads storageHookRolloutWarning,
+		// storageReadHookRolloutWarning or storageExtendsRolloutWarning on the
+		// re-vendor PR.
 		{"extends", prop("extends"),
-			"RESERVED — civitai.com refuses this field until extensions are enabled, so do not declare it yet."},
-		// Not a gate since civitai#8126: hooks are ON, rolled out per author. The
-		// sentence pins THAT, so a change to the rollout (or a revert to RESERVED)
-		// re-reads storageHookRolloutWarning on the re-vendor PR.
+			"Optional, in a limited rollout: a new `extends` is refused at submit, on the git-push path and " +
+				"at approve unless the platform has enabled extensions for the account that submitted the version."},
 		{"hook", prop("hook"),
-			"Optional, in a limited rollout: civitai.com accepts a new or changed hook only from authors " +
-				"the rollout includes, and refuses it otherwise."},
-		// civitai #11246: the `readHooks` switch ships off (the read-hook gate warning).
+			"Optional, in a limited rollout: a new or changed hook is refused at submit, on the git-push path " +
+				"and at approve unless the platform has enabled hooks for the account that submitted the " +
+				"version; a hook kept exactly as approved is accepted."},
 		{"readHook", prop("readHook"),
-			"RESERVED — civitai.com refuses this field until read hooks are enabled, so do not declare it yet."},
+			"Optional, in a limited rollout: a new or changed read hook is refused at submit, on the git-push " +
+				"path and at approve unless the platform has enabled read hooks for the account that submitted " +
+				"the version; a read hook kept exactly as approved is accepted."},
 	} {
 		if !strings.Contains(tc.text, tc.sentence) {
 			t.Errorf("the vendored schema's %s description no longer says:\n  %s\n"+
@@ -398,12 +393,50 @@ func TestStorageFeatureGateOrderMirrorsTheServer(t *testing.T) {
 	}
 }
 
+// TestStorageExtendsRolloutIsAWarning — `extends` is switched ON (civitai
+// #10805) and rolled out per submitting account: a new one from an account
+// outside the `app-blocks-storage-extensions` cohort is refused
+// `extends_not_in_cohort` at submit. The CLI cannot see the cohort, so it warns,
+// never errors: the rule is the vendored schema's extends sentence, the remedy
+// the refusal's. The server's covering-import check runs at submit, past what
+// validate mirrors, so no import is declared here. The message is a LITERAL, not
+// built from storageRolloutWarning.
+func TestStorageExtendsRolloutIsAWarning(t *testing.T) {
+	const at = "storage.collections.game_notes.extends"
+	twin := manifestOnlyResult(t, docManifest(oneCollection("game_notes", `{"visibility":"private"}`), "apps:storage"))
+	if len(twin.Errors) != 0 || len(twin.Warnings) != 0 {
+		t.Errorf("accept twin: want nothing, got errors:%s\n warnings:%s", describe(twin.Errors), describe(twin.Warnings))
+	}
+	res := manifestOnlyResult(t, docManifest(oneCollection("game_notes",
+		`{"visibility":"private","extends":{"from":"other-game","collection":"saves"}}`), "apps:storage"))
+	if len(res.Errors) != 0 {
+		t.Errorf("an extends must not be an ERROR (submit blocks on errors), got:%s", describe(res.Errors))
+	}
+	if len(res.Warnings) != 1 {
+		t.Fatalf("want exactly 1 warning, got %d:%s", len(res.Warnings), describe(res.Warnings))
+	}
+	want := at + " is in a limited rollout: a new `extends` is refused at submit, on the git-push path " +
+		"and at approve unless the platform has enabled extensions for the account that submitted the " +
+		"version. If submit refuses it, remove extends. It is a warning here, not an error, because " +
+		"whether this account is in the rollout, and whether the extends is new since the approved " +
+		"version, is known only to civitai.com."
+	if got := res.Warnings[0]; got.Message != want || got.Field != at {
+		t.Errorf("got  [%s] %s\nwant [%s] %s", got.Field, got.Message, at, want)
+	}
+	if strings.Contains(res.Warnings[0].Message, "not available yet") {
+		t.Error("the extends warning still says extensions are not available — the switch is on")
+	}
+}
+
 // TestStorageExtendsGateOrderMirrorsTheServer — the server's parseCollection
 // checks the `extends` shape (parseExtendsShape), then private docs without
 // keyedBy (extends_requires_private), and only then the switch
-// (extends_not_available). Each row is refused by the schema here for one of
-// the earlier reasons, so the extends gate must stay quiet. Only the extends
-// field is read: the log row also draws the kind "log" gate, as on the server.
+// (extends_not_available while it was off; the per-account cohort,
+// extends_not_in_cohort, since it is on). Each row is refused by the schema here
+// for one of the earlier reasons, so the extends rollout warning must stay
+// quiet (TestStorageExtendsRolloutIsAWarning is its positive control). Only the
+// extends field is read: the log row also draws the kind "log" gate, as on the
+// server.
 func TestStorageExtendsGateOrderMirrorsTheServer(t *testing.T) {
 	const field = "storage.collections.tallies.extends"
 	for _, tc := range []struct{ name, decl string }{
@@ -422,7 +455,8 @@ func TestStorageExtendsGateOrderMirrorsTheServer(t *testing.T) {
 				t.Fatal("the schema accepted it — this row no longer exercises the ordering")
 			}
 			for _, f := range append(append([]Finding{}, res.Errors...), res.Warnings...) {
-				if f.Field == field && strings.Contains(f.Message, "is not available yet") {
+				if f.Field == field && (strings.Contains(f.Message, "is not available yet") ||
+					strings.Contains(f.Message, "is in a limited rollout")) {
 					t.Errorf("extends gate fired on a declaration the server refuses for another reason first: %s", f.Message)
 				}
 			}
