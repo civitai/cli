@@ -357,6 +357,13 @@ Version guard:
   deployment on approval, which is what a repo that is behind what was last
   released produces naturally. Pass --allow-downgrade for a deliberate rollback.
 
+Version-in-review guard:
+  When your own version of the app is still waiting for review, a submit that
+  would really upload REPLACES it (the store listing and media are kept). The
+  submit names the version it replaces and, on a terminal without --yes, asks
+  first; a manifest declaring the SAME version as the one in review is refused
+  with the exact version to set.
+
 Dirty-tree guard:
   When the packaged directory is inside a git work tree, a submit that would
   really upload REFUSES while files that go into the bundle are uncommitted —

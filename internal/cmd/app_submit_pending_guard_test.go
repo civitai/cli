@@ -3,7 +3,10 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -135,5 +138,82 @@ func TestNextPatchVersion(t *testing.T) {
 		if got := nextPatchVersion(in); got != want {
 			t.Fatalf("nextPatchVersion(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// END TO END: the real `app submit` against a fake server, so the wiring (the
+// guard's call site, the shared read, the success line) is what is tested, not
+// only the function. regressionFixture holds this app's approved 0.5.2 and its
+// pending 0.7.1.
+
+// pendingE2EServer answers the submissions route (counting reads), the listing
+// read, and the submit route (recording the hit, answering `replaced`).
+func pendingE2EServer(t *testing.T) (srv *httptest.Server, reads *int, submitted *bool) {
+	t.Helper()
+	reads, submitted = new(int), new(bool)
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasPrefix(r.URL.Path, appapi.SubmissionsPath):
+			*reads++
+			_ = json.NewEncoder(w).Encode(map[string]any{"submissions": regressionFixture()})
+		case strings.HasPrefix(r.URL.Path, listMineTestPath):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"result": map[string]any{"data": map[string]any{"json": []any{}}},
+			})
+		default:
+			*submitted = true
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"publishRequestId": "pubreq_new", "slug": guardSlug, "version": "0.8.0", "status": "pending",
+				"replaced": map[string]any{"publishRequestId": "pubreq_pending", "version": "0.7.1"},
+			})
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv, reads, submitted
+}
+
+func TestAppSubmit_SameVersionInReviewIsRefusedBeforeUploading(t *testing.T) {
+	withStdinTTY(t, false)
+	tmp := t.TempDir()
+	writeManifestVersion(t, tmp, guardSlug, "0.7.1")
+	srv, _, submitted := pendingE2EServer(t)
+	withGuardEnv(t, srv)
+
+	stdout, _, err := run(t, "app", "submit", tmp, "--yes")
+	if !errors.Is(err, ErrSameVersionInReview) {
+		t.Fatalf("want ErrSameVersionInReview (exit 1), got %v\nstdout:\n%s", err, stdout)
+	}
+	if !strings.Contains(err.Error(), `set "version" to 0.7.2 in block.manifest.json`) {
+		t.Errorf("refusal must name the exact bump, got: %s", err.Error())
+	}
+	if *submitted {
+		t.Error("the submit route was hit; the guard must refuse before uploading")
+	}
+}
+
+func TestAppSubmit_ANewVersionReplacesTheOneInReviewAndSaysSo(t *testing.T) {
+	withStdinTTY(t, false)
+	tmp := t.TempDir()
+	writeManifestVersion(t, tmp, guardSlug, "0.8.0")
+	srv, reads, submitted := pendingE2EServer(t)
+	withGuardEnv(t, srv)
+
+	stdout, stderr, err := run(t, "app", "submit", tmp, "--yes")
+	if err != nil {
+		t.Fatalf("0.8.0 must submit; got %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+	}
+	if !*submitted {
+		t.Fatal("the submit route was never hit")
+	}
+	if !strings.Contains(stderr, "This submit replaces custom-generators@0.7.1, the version waiting for review (pubreq_pending), with 0.8.0.") {
+		t.Errorf("the replace must be announced on stderr, got:\n%s", stderr)
+	}
+	if !strings.Contains(stdout, "It replaces pubreq_pending (0.7.1), which was waiting for review") {
+		t.Errorf("the success output must name the replaced submission, got:\n%s", stdout)
+	}
+	// One read of the submissions route serves the version guard and this one.
+	if *reads != 1 {
+		t.Errorf("want 1 submissions read, got %d", *reads)
 	}
 }

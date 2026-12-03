@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -64,7 +63,7 @@ func nextPatchVersion(version string) string {
 // review, or nil. The server allows one pending submission per app.
 func pendingInReview(subs []appapi.Submission, slug string) *appapi.Submission {
 	for i := range subs {
-		if appapi.SameSlug(subs[i].BlockID, slug) && subs[i].Status == "pending" {
+		if appapi.SameSlug(subs[i].BlockID, slug) && strings.EqualFold(strings.TrimSpace(subs[i].Status), "pending") {
 			return &subs[i]
 		}
 	}
@@ -117,8 +116,9 @@ func checkPendingReplace(ctx context.Context, lister submissionLister, in io.Rea
 	}
 	fmt.Fprintln(out, replacesLine(slug, version, pending))
 	fmt.Fprint(out, "Replace the version in review? [y/N]: ")
-	line, _ := bufio.NewReader(in).ReadString('\n')
-	switch strings.ToLower(strings.TrimSpace(line)) {
+	// readPromptLine, not a bufio.Reader: confirmSubmit may have read from the same stdin, and
+	// a buffered read here could swallow input meant for a later prompt.
+	switch strings.ToLower(strings.TrimSpace(readPromptLine(in))) {
 	case "y", "yes":
 		return nil
 	default:
