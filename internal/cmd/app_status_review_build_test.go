@@ -126,6 +126,15 @@ func TestAppStatusRendersTheReviewBuildPerState(t *testing.T) {
 				"  Next: fix it and submit a new version with civitai app submit (it replaces this one).\n",
 		},
 		{
+			name: "failed: an excerpt of only control runes and whitespace prints no Build output",
+			view: rbView("failed", rbFailedHeadline, rbFailedGuidance, "build", "\x1b\r\n \n\x07"),
+			want: "\nReview build: failed\n" +
+				"  " + rbFailedHeadline + "\n" +
+				"  Failed step: build\n" +
+				"  " + rbFailedGuidance + "\n" +
+				"  Next: fix it and submit a new version with civitai app submit (it replaces this one).\n",
+		},
+		{
 			name: "checking: build in progress",
 			view: rbView("checking", rbCheckingHeadline, rbCheckingGuidance, nil, nil),
 			want: "\nReview build: checking\n" +
