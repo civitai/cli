@@ -1213,12 +1213,12 @@ func fieldCoverageCorpus() []fieldFixture {
 		},
 		{
 			// storageFeatureGateWarnings (every feature the server refuses
-			// today, and the hook rollout, as WARNINGS) and
+			// today, and the hook/readHook/extends rollouts, as WARNINGS) and
 			// storageDeclarationChecks (a hook file inside outputDir and the
 			// counter/mark name collision, errors), one collection each. The collision
 			// keeps the scope rules silent here BY DESIGN (an invalid
 			// declaration declares nothing); the next fixture reaches them.
-			name: "storage features not available yet, the hook rollout, a hook inside outputDir, and a counter/mark collision (storageFeatureGateWarnings, storageDeclarationChecks)",
+			name: "storage features not available yet, the hook/readHook/extends rollouts, a hook inside outputDir, and a counter/mark collision (storageFeatureGateWarnings, storageDeclarationChecks)",
 			files: map[string]string{"block.manifest.json": `{
 			  "targets": [{"slotId": "model.sidebar_top"}],
 			  "buildCommand": "npm run build",

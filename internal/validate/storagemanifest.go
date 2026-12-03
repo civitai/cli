@@ -32,19 +32,22 @@ import (
 // submitted. Messages are the server's text, so the CLI and the 400 agree.
 //
 // 🔴 THE ONE EXCEPTION: THE FEATURE GATES ARE WARNINGS (storageFeatureGateWarnings).
-// The server refuses seven features today (the seventh, `readHook`, since
-// civitai #11246), but each is a one-line switch in
-// APP_STORAGE_ENABLED_FEATURES, and `app submit` blocks on validate ERRORS. A
-// hard error here would outlive the switch in every CLI already installed and
-// refuse manifests the server has started to accept. The warning keeps the
-// server's text and says the server refuses it at submit TODAY. The vendored
-// schema's description is what tells this repository a feature was enabled:
-// TestVendoredSchemaStillStatesTheFeatureGates goes red on the re-vendor PR.
-// One more, `hook`, is switched ON (civitai#8126) but rolled out per author
-// (the `app-blocks-storage-hooks` cohort), which the CLI cannot see — so it is a
-// warning too, saying that (storageHookRolloutWarning). So is an "erase"
-// migration op (civitai #10932), refused unless the app is in the
-// `app-blocks-storage-erase` cohort (storageEraseRolloutWarning).
+// The server refuses six features today (`kind` "log", `write` "anyone" and
+// "owner", `ttlSeconds`, `dailyWritesPerAuthor`, `registry`), but each is a
+// one-line switch in APP_STORAGE_ENABLED_FEATURES, and `app submit` blocks on
+// validate ERRORS. A hard error here would outlive the switch in every CLI
+// already installed and refuse manifests the server has started to accept. The
+// warning keeps the server's text and says the server refuses it at submit
+// TODAY. The vendored schema's description is what tells this repository a
+// feature was enabled: TestVendoredSchemaStillStatesTheFeatureGates goes red on
+// the re-vendor PR.
+// Three more are switched ON but rolled out per submitting account, which the
+// CLI cannot see — so each is a warning too, saying that (storageRolloutWarning):
+// `hook` (civitai#8126, the `app-blocks-storage-hooks` cohort), `readHook`
+// (civitai #11288, the same cohort) and `extends` (civitai #10805, the
+// `app-blocks-storage-extensions` cohort). So is an "erase" migration op
+// (civitai #10932), refused unless the app is in the `app-blocks-storage-erase`
+// cohort (storageEraseRolloutWarning).
 //
 // REMOVED PRIMITIVES (storageRemovedPrimitiveChecks): counters, marks and
 // write "none" were removed (civitai #10391). The server refuses them at submit
@@ -149,27 +152,68 @@ func storageCollections(generic any) ([]declaredCollection, bool) {
 	return out, true
 }
 
-// storageHookRolloutWarning says what civitai.com does with a well-formed hook
-// now that the `hooks` feature is on (civitai#8126): it accepts a NEW or CHANGED
-// hook only from an author in the `app-blocks-storage-hooks` cohort, and refuses
-// it otherwise at submit (storage-hooks.ts, reason `not_in_cohort`). A hook
-// pinned exactly as the approved version pins it skips the cohort.
+// storageRolloutWarning is the one shape of a per-account rollout warning: a
+// feature whose switch is ON but which civitai.com accepts NEW (or changed) only
+// from an account its cohort includes, refusing it otherwise at submit, on the
+// git-push path and at approve. Neither input — the account's cohort, the
+// approved manifest — is visible to the CLI, so this is a WARNING that states
+// the condition rather than a verdict.
 //
-// Neither input — the author's cohort, the approved manifest — is visible to the
-// CLI, so this is a WARNING that states the condition rather than a verdict. The
-// wording is the server's: the first sentence is the vendored schema's `hook`
-// description, the remedy is the `not_in_cohort` refusal's.
-func storageHookRolloutWarning(at string) string {
-	return at + " is in a limited rollout: civitai.com accepts a new or changed hook only from " +
-		"authors the rollout includes, and refuses it otherwise. If submit refuses it, keep the " +
-		"approved hook or remove hook (the collection schema still applies). It is a warning here, " +
-		"not an error, because whether this account is in the rollout, and whether the hook is new " +
-		"or changed since the approved version, is known only to civitai.com."
+// rule is the vendored schema description's "Optional, in a limited rollout:"
+// sentence (TestVendoredSchemaStillStatesTheFeatureGates pins it there), remedy
+// is the server's `not_in_cohort` refusal's, unknown names what only the server
+// can see.
+func storageRolloutWarning(at, rule, remedy, unknown string) string {
+	return at + " is in a limited rollout: " + rule + " If submit refuses it, " + remedy +
+		". It is a warning here, not an error, because " + unknown + " is known only to civitai.com."
 }
 
-// storageFeatureGateWarnings reports the seven features switched off in
-// APP_STORAGE_ENABLED_FEATURES, and the per-author rollout of `hook`, as
-// WARNINGS (see the file comment for why).
+// storageHookRolloutWarning: the `hooks` feature is on (civitai#8126); a NEW or
+// CHANGED hook needs the submitting account in the `app-blocks-storage-hooks`
+// cohort (storage-hooks.ts, reason `not_in_cohort`). A hook pinned exactly as the
+// approved version pins it skips the cohort.
+func storageHookRolloutWarning(at string) string {
+	return storageRolloutWarning(at,
+		"a new or changed hook is refused at submit, on the git-push path and at approve unless the "+
+			"platform has enabled hooks for the account that submitted the version; a hook kept exactly "+
+			"as approved is accepted.",
+		"keep the approved hook or remove hook (the collection schema still applies)",
+		"whether this account is in the rollout, and whether the hook is new or changed since the "+
+			"approved version,")
+}
+
+// storageReadHookRolloutWarning: the `readHooks` feature is on (civitai #11288)
+// and goes through the same cohort as `hook` (storage-hooks.ts, kind "read").
+func storageReadHookRolloutWarning(at string) string {
+	return storageRolloutWarning(at,
+		"a new or changed read hook is refused at submit, on the git-push path and at approve unless "+
+			"the platform has enabled read hooks for the account that submitted the version; a read hook "+
+			"kept exactly as approved is accepted.",
+		"keep the approved readHook or remove readHook",
+		"whether this account is in the rollout, and whether the read hook is new or changed since "+
+			"the approved version,")
+}
+
+// storageExtendsRolloutWarning: the `extensions` feature is on; a new `extends`
+// needs the submitting account in the `app-blocks-storage-extensions` cohort
+// (storage-extends.ts, `extends_not_in_cohort`). A changed one is refused
+// `extends_immutable` before the cohort is consulted, so only a new one reaches it.
+// The server consults the cohort only when the manifest parsed clean, including
+// its cross-field extends rules (`extends_import_missing`,
+// `extends_import_readwrite`, `extends_limit`), which validate does NOT mirror
+// yet — so this warning can fire on a manifest the server refuses for one of
+// those first.
+func storageExtendsRolloutWarning(at string) string {
+	return storageRolloutWarning(at,
+		"a new `extends` is refused at submit, on the git-push path and at approve unless the platform "+
+			"has enabled extensions for the account that submitted the version.",
+		"remove extends",
+		"whether this account is in the rollout, and whether the extends is new since the approved version,")
+}
+
+// storageFeatureGateWarnings reports the six features switched off in
+// APP_STORAGE_ENABLED_FEATURES, and the per-account rollouts of `hook`,
+// `readHook`, `extends` and "erase", as WARNINGS (see the file comment for why).
 //
 // Each gate fires under exactly the condition the server reaches it: after the
 // visibility parsed, and — for the two numeric keys — only once the value is
@@ -222,14 +266,14 @@ func storageFeatureGateWarnings(generic any) []Finding {
 				at+".registry", "collections published to registries",
 				"remove it to keep the collection on Civitai only")))
 		}
-		// extensions (civitai #10805): the server's parseCollection checks the
-		// `extends` SHAPE first, then that the collection is private docs without
-		// keyedBy (extends_requires_private), and only then the switch
-		// (extends_not_available). The schema states the first two as errors
-		// here, so the gate fires only for an extension that passes both.
+		// extensions (civitai #10805, switched on and rolled out per account):
+		// the server's parseCollection checks the `extends` SHAPE first, then
+		// that the collection is private docs without keyedBy
+		// (extends_requires_private); only an extension that parsed reaches the
+		// cohort at submit. The schema states the first two as errors here, so
+		// the rollout warning fires only for an extension that passes both.
 		if extendsGateApplies(c.decl, vis) {
-			out = append(out, newFinding(childField(at, "extends"), storageNotYet(
-				at+".extends", "extensions of another app's collection", "remove extends for now")))
+			out = append(out, newFinding(childField(at, "extends"), storageExtendsRolloutWarning(at+".extends")))
 		}
 		// hooks: the server's cohort gate (storage-hooks.ts pinStorageHooks) runs
 		// on the RAW declared hooks, BEFORE resolveDeclaredHooks checks their
@@ -243,15 +287,12 @@ func storageFeatureGateWarnings(generic any) []Finding {
 		if hookShapeAccepted(c.decl["hook"], outputDir) {
 			out = append(out, newFinding(childField(at, "hook"), storageHookRolloutWarning(at+".hook")))
 		}
-		// readHooks (civitai #11246): the server's parseCollection runs parseHook
-		// with kind "read" and gates only the readHook that parsed —
-		// `if (readHook && !features.readHooks)` — so, as with `hook` above, a
-		// malformed readHook draws its shape ERROR here and no gate. (Submit's
-		// pinStorageHooks also refuses a raw readHook `not_available`; same
-		// deliberate narrowing as the `hook` comment above.)
+		// readHooks (civitai #11246, switched on by #11288): the same cohort
+		// gate as `hook`, kind "read". As with `hook` above, a malformed
+		// readHook draws its shape ERROR here and no rollout warning (the same
+		// deliberate narrowing as the `hook` comment above).
 		if hookShapeAccepted(c.decl["readHook"], outputDir) {
-			out = append(out, newFinding(childField(at, "readHook"), storageNotYet(
-				at+".readHook", "read hooks", "remove readHook")))
+			out = append(out, newFinding(childField(at, "readHook"), storageReadHookRolloutWarning(at+".readHook")))
 		}
 		// erase (civitai #10932): rolled out per app, like `hook` per author.
 		if paths := eraseOpPaths(c.decl["migrations"]); len(paths) > 0 {
@@ -327,8 +368,11 @@ func jsonQuote(s string) string {
 	return strings.TrimSuffix(b.String(), "\n")
 }
 
-// extendsGateApplies mirrors the server reaching its extends_not_available
-// refusal: `extends` is an object holding only `from` and `collection`, each
+// extendsGateApplies mirrors the server reaching its extends cohort check
+// (`extends_not_in_cohort`; `extends_not_available` while the switch was off)
+// as far as the per-collection parse goes — the cross-field import/limit rules
+// that also stand in front of it are not mirrored (storageExtendsRolloutWarning):
+// `extends` is an object holding only `from` and `collection`, each
 // well-formed (parseExtendsShape), on a private collection whose kind is not
 // "log" and that declares no keyedBy.
 func extendsGateApplies(decl map[string]any, vis string) bool {

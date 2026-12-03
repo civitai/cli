@@ -9,10 +9,11 @@ import (
 // storage_read_hooks_test.go pins `civitai app validate`'s reading of a
 // collection's `readHook` against civitai #11246 / #11270, which added it beside
 // the write `hook` with the same shape and file rules, behind the `readHooks`
-// feature switch, which ships OFF:
+// feature switch — switched ON by civitai #11288 and rolled out per submitting
+// account through the same cohort as `hook`:
 //
 //   - a readHook the server's parseHook (kind "read") accepts draws the
-//     "not available yet" FEATURE-GATE WARNING, in the server's words;
+//     "is in a limited rollout" WARNING, in the canonical schema's words;
 //   - a readHook whose file is inside the manifest's `outputDir` is the
 //     server's HARD ERROR, the same one the write hook draws, at `.readHook.file`;
 //   - a readHook beside `registry` is refused (by the vendored schema).
@@ -21,11 +22,13 @@ func readHookDecl(file string) string {
 	return `{"visibility":"private","readHook":{"file":"` + file + `","sha256":"` + testHookSHA + `"}}`
 }
 
-// TestStorageReadHookIsNotAvailableYet — a well-formed readHook is refused at
-// submit today (`readHooks` is off). The CLI warns, never errors, in the
-// server's text: notYet(`${at}.readHook`, 'read hooks', 'remove readHook').
-// The message is a LITERAL, not built from storageNotYet.
-func TestStorageReadHookIsNotAvailableYet(t *testing.T) {
+// TestStorageReadHookRolloutIsAWarning — a well-formed readHook is ACCEPTED by
+// the server since civitai #11288, but a new or changed one only from an
+// account in the rollout cohort (else `not_in_cohort` at submit). The CLI cannot
+// see the cohort or the approved manifest, so it warns, never errors: the rule is
+// the vendored schema's readHook sentence, the remedy the `not_in_cohort`
+// refusal's. The message is a LITERAL, not built from storageRolloutWarning.
+func TestStorageReadHookRolloutIsAWarning(t *testing.T) {
 	for _, tc := range []struct {
 		name, collection, decl, twin string
 		scopes                       []string
@@ -65,20 +68,25 @@ func TestStorageReadHookIsNotAvailableYet(t *testing.T) {
 				t.Fatalf("want exactly 1 warning, got %d:%s", len(res.Warnings), describe(res.Warnings))
 			}
 			at := "storage.collections." + tc.collection + ".readHook"
-			want := at + " is not available yet — read hooks arrive in a later phase of App Storage; " +
-				"remove readHook. civitai.com refuses this at submit today; it is a warning here, not an " +
-				"error, because the platform enables these features with a server-side switch and a CLI " +
-				"already installed must not refuse a manifest the server has started to accept."
+			want := at + " is in a limited rollout: a new or changed read hook is refused at submit, on " +
+				"the git-push path and at approve unless the platform has enabled read hooks for the account " +
+				"that submitted the version; a read hook kept exactly as approved is accepted. If submit " +
+				"refuses it, keep the approved readHook or remove readHook. It is a warning here, not an " +
+				"error, because whether this account is in the rollout, and whether the read hook is new or " +
+				"changed since the approved version, is known only to civitai.com."
 			if got := res.Warnings[0]; got.Message != want || got.Field != at {
 				t.Errorf("got  [%s] %s\nwant [%s] %s", got.Field, got.Message, at, want)
+			}
+			if strings.Contains(res.Warnings[0].Message, "not available yet") {
+				t.Error("the readHook warning still says read hooks are not available — civitai #11288 switched them on")
 			}
 		})
 	}
 }
 
-// TestStorageReadHookGateOrderMirrorsTheServer — the server gates only a
-// readHook its parseHook accepted, so a malformed one gets the shape error (the
-// schema's here) and never the gate.
+// TestStorageReadHookGateOrderMirrorsTheServer — the server's cohort gate sees
+// only a readHook its parseHook accepted, so a malformed one gets the shape error
+// (the schema's here) and never the rollout warning (nor a "not available yet").
 func TestStorageReadHookGateOrderMirrorsTheServer(t *testing.T) {
 	for _, tc := range []struct{ name, decl string }{
 		{"malformed sha256", `{"visibility":"private","readHook":{"file":"hooks/v.js","sha256":"ABC"}}`},
@@ -96,7 +104,7 @@ func TestStorageReadHookGateOrderMirrorsTheServer(t *testing.T) {
 			if len(res.Errors) == 0 {
 				t.Fatal("the schema accepted it — this row no longer exercises the ordering")
 			}
-			if g := gateWarnings(res.Warnings); len(g) != 0 {
+			if g := append(gateWarnings(res.Warnings), rolloutWarnings(res.Warnings)...); len(g) != 0 {
 				t.Errorf("read-hook gate fired on a value the server rejects for another reason first:%s", describe(g))
 			}
 		})
@@ -105,8 +113,8 @@ func TestStorageReadHookGateOrderMirrorsTheServer(t *testing.T) {
 
 // TestStorageReadHookFileInsideOutputDirIsRefused — parseHook's outputDir
 // refusal applies to `readHook` exactly as to `hook` (one parser, kind "read"):
-// a refused readHook draws the error at `<readHook>.file` and NOT the gate
-// warning (parseHook returned null); an accepted one draws no error and the gate.
+// a refused readHook draws the error at `<readHook>.file` and NOT the rollout
+// warning (parseHook returned null); an accepted one draws no error and the warning.
 func TestStorageReadHookFileInsideOutputDirIsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		outputDir, file string
@@ -122,13 +130,13 @@ func TestStorageReadHookFileInsideOutputDirIsRefused(t *testing.T) {
 	} {
 		t.Run(tc.outputDir+" | "+tc.file, func(t *testing.T) {
 			res := manifestOnlyResult(t, builtManifest(tc.outputDir, oneCollection("cards", readHookDecl(tc.file)), "apps:storage"))
-			gate := gateWarnings(res.Warnings)
+			gate := rolloutWarnings(res.Warnings)
 			if !tc.refused {
 				if len(res.Errors) != 0 {
 					t.Errorf("want no error, got:%s", describe(res.Errors))
 				}
 				if len(gate) != 1 || gate[0].Field != "storage.collections.cards.readHook" {
-					t.Errorf("an accepted readHook draws the gate warning, got:%s", describe(res.Warnings))
+					t.Errorf("an accepted readHook draws the rollout warning, got:%s", describe(res.Warnings))
 				}
 				return
 			}
@@ -141,7 +149,7 @@ func TestStorageReadHookFileInsideOutputDirIsRefused(t *testing.T) {
 				t.Errorf("want exactly [storage.collections.cards.readHook.file] %s\ngot %d:%s", want, len(res.Errors), describe(res.Errors))
 			}
 			if len(gate) != 0 {
-				t.Errorf("a refused readHook must not also draw the gate warning, got:%s", describe(gate))
+				t.Errorf("a refused readHook must not also draw the rollout warning, got:%s", describe(gate))
 			}
 		})
 	}
@@ -165,7 +173,7 @@ func TestStorageHookAndReadHookOutputDirAreEachReported(t *testing.T) {
 
 // TestStorageReadHookBesideRegistryIsRefused — the vendored schema refuses
 // `registry` on a collection that declares a `readHook` (the registry export is
-// read with no viewer). The server's parser says the same once `readHooks` is on.
+// read with no viewer). The server's parser says the same.
 func TestStorageReadHookBesideRegistryIsRefused(t *testing.T) {
 	decl := `{"visibility":"shared","write":"own","registry":"public","readHook":{"file":"hooks/v.js","sha256":"` + testHookSHA + `"}}`
 	res := manifestOnlyResult(t, docManifest(oneCollection("board", decl), "apps:storage", "apps:storage:publish"))
