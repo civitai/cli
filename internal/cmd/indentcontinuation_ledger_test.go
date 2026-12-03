@@ -32,7 +32,7 @@ import (
 // tabwriter_forgery_test.go that drives the real renderers.
 //
 // 🔴 SO WHAT THIS FILE ACTUALLY PINS, stated at the scope it measures: for the
-// eight places that DO call indentContinuation, the argument passed through
+// nine places that DO call indentContinuation, the argument passed through
 // safeTerm or wrapServerText, the pad is whitespace (RESOLVED, not
 // name-allowlisted — see checkIndentPadArg), and the set neither grows nor
 // shrinks unnoticed. It says nothing about whether the set is the RIGHT one.
@@ -70,6 +70,12 @@ var pinnedIndentCallSites = []indentCallSite{
 		file: "app_status.go",
 		fn:   "printSubmissionDetail",
 		why:  "`app status --id`'s approval notes — the same field class, the same gap, the same fix",
+	},
+	{
+		file: "app_status.go",
+		fn:   "printReviewBuild",
+		why: "`app status`'s review-build excerpt — the app's OWN build output (civitai/civitai#11384), " +
+			"multi-line by design and chosen byte-for-byte by the author or a dependency's install script",
 	},
 	{
 		file: "generate.go",
@@ -126,7 +132,7 @@ const minIndentCallSitesExpected = 3
 //
 // 🔴 IT IS NOT THE CLOSING CONDITION FOR #552 — that is tabwriterRenderers, and
 // the file header says why this one cannot be. Read the claim there before
-// citing this test as coverage of anything wider than its own eight call sites.
+// citing this test as coverage of anything wider than its own nine call sites.
 func TestIndentContinuationCallSitesAreLedgered(t *testing.T) {
 	t.Run("StructuralLedger", func(t *testing.T) {
 		entries, err := os.ReadDir(".")

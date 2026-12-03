@@ -1200,6 +1200,16 @@ for. Run from inside an app checkout it also warns on **stderr** when your
 local `block.manifest.json` is **BEHIND** your highest **approved** version of
 that app, because approving an older version replaces newer code on deploy.
 
+A **pending** submission's detail view also shows its **review build** — every
+version is built before a moderator sees it. You get the server's state
+(`checking`, `passed` or `failed`), headline and guidance; when the build failed
+because of your app, also the step that failed, the build output (indented, with
+terminal control characters removed) and the next step: fix it and submit a new
+version, which replaces the failed one. That block replaces the raw `Deploy
+detail` line; a server or row without it prints the line as before. `--json`
+carries the server's `reviewBuild` value unchanged — an object, `null` for a
+submission that is not pending, or no key from a server that predates it.
+
 When `civitai app submit` refuses because the manifest version is not strictly
 above the highest **approved** version, its second line names which of four
 cases you are in — lower-vs-live, lower-vs-approved-not-live, same-vs-live, or
