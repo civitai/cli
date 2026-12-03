@@ -683,7 +683,20 @@ Defaults to the current directory.`,
 				if ctx == nil {
 					ctx = context.Background()
 				}
-				if err := checkVersionNotRegression(ctx, client.ListSubmissions, cmd.ErrOrStderr(), m.BlockID, m.Version, allowDowngrade); err != nil {
+				// One read of the caller's submissions serves both guards below.
+				listSubmissions := onceLister(client.ListSubmissions)
+				if err := checkVersionNotRegression(ctx, listSubmissions, cmd.ErrOrStderr(), m.BlockID, m.Version, allowDowngrade); err != nil {
+					return err
+				}
+
+				// 2b'. VERSION-IN-REVIEW GUARD, after the version guard and on the
+				// same network read's terms (after confirmSubmit). The server
+				// replaces the author's own version in review with this submit;
+				// a same version is refused here with the bump to make, and a
+				// different one is announced (and confirmed on a TTY without
+				// --yes). See app_submit_pending_guard.go.
+				if err := checkPendingReplace(ctx, listSubmissions, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr(),
+					m.BlockID, m.Version, assumeYes); err != nil {
 					return err
 				}
 
@@ -947,6 +960,11 @@ func afterPlatformUpdateMerge(ctx context.Context, cmd *cobra.Command, client *a
 		if err := checkVersionNotRegression(ctx, client.ListSubmissions, errw, m2.BlockID, m2.Version, allowDowngrade); err != nil {
 			return nil, prov, err
 		}
+		// The new version was announced or confirmed above; only a merge that
+		// moved it onto the version in review is refused here.
+		if err := checkPendingReplace(ctx, client.ListSubmissions, nil, io.Discard, errw, m2.BlockID, m2.Version, true); err != nil {
+			return nil, prov, err
+		}
 	}
 	outdated, err := checkSDKFloor(ctx, client.GetSDKFloor, errw, dir, m2.BuildCommand, allowOutdatedSDK)
 	if err != nil {
@@ -1121,6 +1139,9 @@ func doUploadWith(cmd *cobra.Command, client appapi.Submitter, zipBytes []byte, 
 	}
 	base := strings.TrimRight(baseURL, "/")
 	fmt.Fprintln(out, ui.Success(fmt.Sprintf("Submitted — %s is pending moderator review.", r.PublishRequestID)))
+	if r.Replaced != nil {
+		fmt.Fprintf(out, "It replaces %s (%s), which was waiting for review; its store listing and media are kept.\n", r.Replaced.PublishRequestID, r.Replaced.Version)
+	}
 	printActionsRunSourceRecorded(out, r.ActionsRunSourceRecorded)
 	printSubmitListingReadiness(out, r.Listing)
 	printStorageMigrationWarnings(out, r.StorageMigrationWarnings)

@@ -575,6 +575,16 @@ type SubmitResult struct {
 	// server that predates it), null, or malformed decodes to nil rather than
 	// failing the submit — see SubmitAdvisories.UnmarshalJSON.
 	Advisories SubmitAdvisories `json:"advisories,omitempty"`
+	// Replaced is the caller's own version that was waiting for review and this
+	// submit replaced (civitai/civitai#11502). nil when nothing was replaced or
+	// the server predates the field.
+	Replaced *SubmitReplaced `json:"replaced,omitempty"`
+}
+
+// SubmitReplaced is SubmitResult.Replaced.
+type SubmitReplaced struct {
+	PublishRequestID string `json:"publishRequestId"`
+	Version          string `json:"version"`
 }
 
 // SubmitAdvisory is one entry of SubmitResult.Advisories.
