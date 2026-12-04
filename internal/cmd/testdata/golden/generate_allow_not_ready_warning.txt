@@ -1,0 +1,1 @@
+The server reports the resources for this job are NOT currently available (ready: false). --allow-not-ready is set, so this CLI submits it anyway: it may start late or never produce an output, and like any submit it is charged when the server accepts it.

@@ -398,10 +398,12 @@ checkpoint, name the --ecosystem it belongs to as well.
 server's ` + "`ready`" + ` flag, which reports only that the resources this job needs are
 currently available — nothing about moderation, and nothing about whether the
 job will actually produce an image. A run that reports resources ready can still
-be charged and return nothing. Treat ` + "`ready: false`" + ` as "do not submit"; do not
-read ` + "`ready: true`" + ` as a green light. This CLI refuses a ` + "`ready: false`" + ` job unless
-you pass --allow-not-ready. The site's own generator does not refuse it: it
-shows a "Potentially slow generation" notice and lets you generate. Image edits
+be charged and return nothing; do not read ` + "`ready: true`" + ` as a green light. By
+default this CLI refuses a ` + "`ready: false`" + ` job. --allow-not-ready submits it
+anyway, as the site's own generator does (it shows a "Potentially slow
+generation" notice and lets you generate); the job may start late or never
+produce an output, and like any submit it is charged when the server accepts
+it. Image edits
 on the OpenAI ecosystem (--image) were measured reporting ` + "`ready: false`" + ` on
 every estimate while the same job ran from the site.
 
