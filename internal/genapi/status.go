@@ -150,6 +150,23 @@ type stepOutput struct {
 	// is not part of the container union: an `imageGen` step fills `images` and a
 	// `comfy` step fills `blobs`, and either can carry `errors` alongside.
 	Errors []string `json:"errors"`
+	// Message is the OTHER place the orchestrator writes a step's reason: a
+	// `videoGen` step carries a single `output.message` instead of `errors`,
+	// beside `externalTOSViolation: true` when the provider refused the content
+	// (civitai/civitai -> src/server/services/blocks/workflow-failure.ts:8-12;
+	// the site's own extractStepErrors reads it,
+	// src/server/services/orchestrator/provider-errors.ts:46-49).
+	//
+	// 🔴 Before this field a refused video run printed "the orchestrator often
+	// supplies no failure reason" while the payload said, verbatim, "The
+	// request failed because the input image 'content[1]' may contain real
+	// person" (measured, Seedance, workflow 8753561-20261204204114375-b6gd).
+	// Passed through verbatim, like Errors.
+	Message string `json:"message"`
+	// ExternalTOSViolation is the provider's content refusal flag. It is a
+	// structured boolean, not wording, so the CLI may branch on it: a refused
+	// INPUT fails the same way on every re-run (see ContentRefused).
+	ExternalTOSViolation bool `json:"externalTOSViolation"`
 }
 
 // stepMetadata is the per-step user metadata. It carries the two fields the raw
@@ -227,7 +244,29 @@ type Step struct {
 //
 // 🔴 It is emptiness, never meaning: item 13 forbids judging what a reason SAYS,
 // and nothing here reads the words. A reason with one visible rune survives.
-func (s Step) failureReasons() []string { return dedupeReasons(s.Output.Errors) }
+func (s Step) failureReasons() []string { return dedupeReasons(s.rawReasons()) }
+
+// rawReasons is every server-written reason on one step, in wire order:
+// `output.errors` then `output.message`. Both callers that dedupe a step's
+// reasons build `raw` from it, so the two wire fields cannot be read in one
+// place and forgotten in the other.
+func (s Step) rawReasons() []string {
+	if strings.TrimSpace(s.Output.Message) == "" {
+		return s.Output.Errors
+	}
+	return append(append([]string(nil), s.Output.Errors...), s.Output.Message)
+}
+
+// ContentRefused reports that some step's provider refused the request's
+// content (`output.externalTOSViolation`). Read off the flag, never the words.
+func (w *Workflow) ContentRefused() bool {
+	for _, st := range w.Steps {
+		if st.Output.ExternalTOSViolation {
+			return true
+		}
+	}
+	return false
+}
 
 // dedupeReasons is THE rule for turning a server-supplied `errors` array into
 // the reasons a renderer may show: trim, drop what says nothing, drop an EXACT
@@ -302,7 +341,7 @@ func hasPrintableContent(s string) bool { return saferune.HasVisibleContent(s) }
 func (w *Workflow) FailureReasons() []string {
 	var raw []string
 	for _, st := range w.Steps {
-		raw = append(raw, st.Output.Errors...)
+		raw = append(raw, st.rawReasons()...)
 	}
 	return dedupeReasons(raw)
 }

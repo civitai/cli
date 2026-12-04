@@ -88,12 +88,12 @@ var hasPrintableContentArgs = map[string]genapiArgOrigin{
 var dedupeReasonsCallers = map[string]genapiArgOrigin{
 	"(Step).failureReasons": {
 		server: true,
-		why: "s.Output.Errors — `steps[].output.errors` on the getWorkflow payload, decoded by " +
-			"encoding/json from the response body",
+		why: "s.rawReasons() — `steps[].output.errors` plus `steps[].output.message` on the getWorkflow " +
+			"payload, decoded by encoding/json from the response body",
 	},
 	"(*Workflow).FailureReasons": {
 		server: true,
-		why:    "every step's Output.Errors on the getWorkflow payload, concatenated in step order",
+		why:    "every step's rawReasons() (output.errors + output.message) on the getWorkflow payload, concatenated in step order",
 	},
 	"(ListedWorkflow).FailureReasons": {
 		server: true,

@@ -116,3 +116,28 @@ func TestStepBlobs_ImageContainersStillWin(t *testing.T) {
 		t.Fatalf("blobs() = %+v, want the images container", got)
 	}
 }
+
+// 🔴 A videoGen step's reason is `output.message`, not `output.errors`
+// (measured: Seedance's "… may contain real person", refused by the provider).
+// FailureReasons must carry it, and in wire order after any `errors` entries,
+// deduped by the same rule. Decoded from JSON so this compiles against d598de2,
+// where it was shown red.
+func TestWorkflowFailureReasons_ReadsTheVideoStepMessage(t *testing.T) {
+	var wf Workflow
+	if err := json.Unmarshal([]byte(`{"id":"wf","status":"failed","steps":[
+	  {"$type":"videoGen","status":"failed","output":{"externalTOSViolation":true,"message":"may contain real person"}},
+	  {"$type":"imageGen","status":"failed","output":{"errors":["E1","may contain real person"],"message":"  "}}]}`), &wf); err != nil {
+		t.Fatal(err)
+	}
+	got := wf.FailureReasons()
+	if len(got) != 2 || got[0] != "may contain real person" || got[1] != "E1" {
+		t.Fatalf("FailureReasons() = %q, want [\"may contain real person\" \"E1\"] (message read, blank message dropped, exact repeat deduped)", got)
+	}
+	var st Step
+	if err := json.Unmarshal([]byte(`{"output":{"errors":["A"],"message":"B"}}`), &st); err != nil {
+		t.Fatal(err)
+	}
+	if r := st.failureReasons(); len(r) != 2 || r[0] != "A" || r[1] != "B" {
+		t.Errorf("Step.failureReasons() = %q, want [A B] — errors first, then message", r)
+	}
+}

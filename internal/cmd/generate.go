@@ -139,13 +139,24 @@ const noFailureReasonNote = "the orchestrator often supplies no failure reason, 
 // may end in a full stop, unlike this repo's own error copy, is the accepted
 // cost of passing it through verbatim.
 func serverReasonSuffix(wf *genapi.Workflow) string {
+	refused := ""
+	if wf != nil && wf.ContentRefused() {
+		refused = contentRefusedNote
+	}
 	if wf != nil {
 		if reason := wf.FailureReasonText(); reason != "" {
-			return ". The server reported: " + indentContinuation(safeTerm(reason), "  ")
+			return ". The server reported: " + indentContinuation(safeTerm(reason), "  ") + refused
 		}
 	}
-	return " (" + noFailureReasonNote + ")"
+	return " (" + noFailureReasonNote + ")" + refused
 }
+
+// contentRefusedNote is appended when the orchestrator flags a step
+// `externalTOSViolation` — the provider refused the request's CONTENT. It keys
+// off that boolean, never the provider's wording (item 13), and it says the
+// one thing the flag makes certain: the same input is refused again. It says
+// nothing about the charge (item 28).
+const contentRefusedNote = ". The provider flagged this as a content-policy refusal of the input (externalTOSViolation), so re-running the same image and prompt will be refused the same way"
 
 // Classification sentinels for generation failures that the HTTP-status mapping
 // alone gets wrong. They carry NO user-visible text: they are ATTACHED via
@@ -467,9 +478,18 @@ because the server does not refuse what it cannot use: it deletes an option the
 ecosystem does not take, snaps an out-of-range length to the nearest bound, and
 swaps an unoffered ratio for its default — and charges for the result.
 ` + videoEcosystemHelp() + `
-"Ratio from the image" means the clip takes its shape from --image, so crop the
-image to the shape you want. --checkpoint, --lora and --quantity are refused on
-a video run, and so is --negative-prompt where the list above does not name it.
+THE CLIP'S SHAPE IS DECIDED PER ECOSYSTEM, by one of three rules. "Image must be
+R" means the server snaps the first frame to the
+nearest ratio it supports and sends THAT, so a still that is not already R is
+refused (crop it first — a 4:5 still on Veo3 went out as 1:1 and failed);
+"--aspect-ratio … REQUIRED" means the image is never consulted and the server
+would otherwise send its default; "image sent as given" means no ratio is sent
+and the provider decides. For a vertical clip, crop the still to 9:16.
+PEOPLE IN THE IMAGE: Seedance's provider refused a still of a photoreal person
+("may contain real person", measured 2026-12-04). The other providers' rules
+are not stated anywhere this CLI can read.
+--checkpoint, --lora and --quantity are refused on a video run, and so is
+--negative-prompt where the list above does not name it.
 Pricing, confirmation, --max-cost and --yes work exactly as for images. Other
 video ecosystems (Wan, LTXV, Flux3Video, HyV1) are refused rather than sent.
 --print-input prints the video graph, but --input refuses it (txt2img only).
@@ -1207,7 +1227,7 @@ func buildGenerateGraph(ctx context.Context, deps generateDeps, o generateOpts) 
 	}
 	// Reference images last: it is the only step that can UPLOAD, so a bad
 	// --checkpoint / --lora id still fails without having stored anything.
-	imgs, err := resolveImages(ctx, deps, o.images)
+	imgs, err := resolveImagesChecked(ctx, deps, o.images, videoFrameCheck(o))
 	if err != nil {
 		return nil, err
 	}
@@ -2017,6 +2037,9 @@ func printImageDisclosure(errw io.Writer, o generateOpts, built *resolvedGraph) 
 		// into a text-only job. What the video screens owe instead is the length
 		// the user is paying for.
 		fmt.Fprintf(errw, "  Duration:   %s\n", videoDurationLine(o))
+		if shape := videoShapeLine(o, built); shape != "" {
+			fmt.Fprintf(errw, "  Shape:      %s\n", shape)
+		}
 		return
 	}
 	if len(built.images) > 0 {

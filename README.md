@@ -1827,8 +1827,13 @@ instead (yellow on civitai.com included).
 saved as an `.mp4`. `--duration <seconds>` sets the length. Unlike the image
 path, these flags are **checked locally** against what the ecosystem's default
 model accepts, because the server silently drops, snaps or replaces a value it
-does not take and still charges: most ecosystems take the clip's shape from the
-image, so `--aspect-ratio` is refused for all but `Seedance`. `--checkpoint`,
+does not take and still charges. **The clip's shape is per ecosystem:** Veo3,
+GeminiOmni and MiniMaxH3 snap the still to a fixed set of ratios and send that,
+so a still that is not already one of them is refused (crop it — a 4:5 still on
+Veo3 went out as 1:1 and failed); Seedance never reads the still, so
+`--aspect-ratio` is required there and must match it; Kling, Vidu and HappyHorse
+send no ratio. For a vertical clip, crop the still to 9:16. Seedance's provider
+refuses a still that "may contain real person". `--checkpoint`,
 `--lora` and `--quantity` are refused on a video run. Each ecosystem's options
 are listed in `civitai generate --help`. Other video ecosystems (Wan, LTXV,
 Flux3Video, HyV1) are refused rather than sent.

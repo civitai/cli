@@ -25,12 +25,17 @@ import (
 	"testing"
 )
 
-// videoOpts is a valid image-to-video invocation on `eco` with one local image.
+// videoOpts is a valid image-to-video invocation on `eco` with one local 9:16
+// image (72x128). Seedance never reads the image's shape, so it also needs the
+// matching --aspect-ratio to be valid.
 func videoOpts(t *testing.T, eco string) generateOpts {
 	t.Helper()
 	o := baseOpts()
 	o.ecosystem = eco
 	o.images = []string{writeFixture(t, t.TempDir(), "still.png", pngBytes(t, 72, 128))}
+	if eco == "Seedance" {
+		o.aspectRatio = "9:16"
+	}
 	return o
 }
 
@@ -79,8 +84,13 @@ func TestGenerateVideo_SendsTheImg2vidWorkflow(t *testing.T) {
 				first["width"] != float64(72) || first["height"] != float64(128) {
 				t.Errorf("images[0] = %#v, want the uploaded blob at 72x128", first)
 			}
-			// Item 14: nothing the user did not pass may appear.
-			for _, k := range []string{"duration", "aspectRatio", "quantity", "negativePrompt", "model", "resources"} {
+			// Item 14: nothing the user did not pass may appear. (videoOpts passes
+			// --aspect-ratio for Seedance only.)
+			unset := []string{"duration", "quantity", "negativePrompt", "model", "resources"}
+			if eco != "Seedance" {
+				unset = append(unset, "aspectRatio")
+			}
+			for _, k := range unset {
 				if _, ok := m[k]; ok {
 					t.Errorf("unset %q is present on the wire as %#v — it must be absent", k, m[k])
 				}
