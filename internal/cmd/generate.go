@@ -251,6 +251,9 @@ type generateOpts struct {
 	// server preserves a substitution deliberately so that a script pinned to a
 	// retired version keeps working. See the flag registration for the argument.
 	failOnSubstitution bool
+	// allowNotReady submits even when the estimate reports ready:false. Opt-in:
+	// the DEFAULT stays the refusal. See the flag registration for the argument.
+	allowNotReady bool
 
 	// noWait prints the workflow id and exits instead of waiting.
 	noWait bool
@@ -396,7 +399,11 @@ server's ` + "`ready`" + ` flag, which reports only that the resources this job 
 currently available — nothing about moderation, and nothing about whether the
 job will actually produce an image. A run that reports resources ready can still
 be charged and return nothing. Treat ` + "`ready: false`" + ` as "do not submit"; do not
-read ` + "`ready: true`" + ` as a green light.
+read ` + "`ready: true`" + ` as a green light. This CLI refuses a ` + "`ready: false`" + ` job unless
+you pass --allow-not-ready. The site's own generator does not refuse it: it
+shows a "Potentially slow generation" notice and lets you generate. Image edits
+on the OpenAI ecosystem (--image) were measured reporting ` + "`ready: false`" + ` on
+every estimate while the same job ran from the site.
 
 WAITING AND DOWNLOADING: by default the command waits for the job to finish and
 writes every deliverable output into --out-dir as <workflow-id>-<n>.<ext>.
@@ -698,6 +705,23 @@ path that resolves model ids before anything is submitted.`,
 	// command in this bool flag's usage rendered it in --help as a flag that
 	// takes a value called "civitai workflows get <id>" (measured, then fixed).
 	// Use single quotes. Pinned by TestGenerateFlagUsageHasNoBackquotes.
+	// 🔴 OPT-IN, AND THE REFUSAL STAYS THE DEFAULT. `ready: false` is the
+	// server's capacity signal (some step's queuePosition.support is not
+	// 'available'), and the refusal it triggers is THIS CLI's own: nothing on
+	// the server's submit path reads it (AGENTS.md item 28(a)). The site's own
+	// generator does not gate on it either — civitai/civitai
+	// src/components/generation_v2/ResourceAlerts.tsx renders a "Potentially
+	// slow generation" notice for ready:false with no download preparation and
+	// leaves Generate enabled. Measured 2026-12-04: every gpt-image-2.5 edit
+	// (OpenAI + --image) estimate reports ready:false while the same job from the
+	// site's generator runs, so without this flag that whole job class is
+	// unreachable from the CLI. The usage string must not promise output — a
+	// ready:false job may also be one the server cannot run, and it is charged
+	// either way.
+	cmd.Flags().BoolVar(&o.allowNotReady, "allow-not-ready", false,
+		"submit even when the estimate reports ready: false (the default refuses). The site's own generator does the same: "+
+			"it shows a 'Potentially slow generation' notice and lets you generate. ready: false means the server cannot "+
+			"start the job right away, and it can also mean the job will never run; like any submit, it is charged when the server accepts it")
 	cmd.Flags().BoolVar(&o.noWait, "no-wait", false,
 		"submit, print the workflow id and exit without waiting; collect the results later with 'civitai workflows get <id>'")
 	// 🔴 The wording here is load-bearing. --timeout bounds the CLI's WAIT. The
@@ -1346,12 +1370,17 @@ func runGenerate(cmd *cobra.Command, deps generateDeps, o generateOpts) error {
 		return err
 	}
 
-	if !quote.Ready {
+	if !quote.Ready && !o.allowNotReady {
 		// `ready:false` means some job in the workflow has no available support —
 		// the resources are not currently available. Submitting anyway spends on
-		// a job the server has already said it cannot serve.
+		// a job the server has already said it cannot serve right now.
 		return civitai.Tag(civitai.ErrBadRequest, fmt.Errorf(
-			"the server reports the resources for this job are not currently available (ready: false) — they may be unavailable or unsupported by this workflow; inspect the estimate with --dry-run --json"))
+			"the server reports the resources for this job are not currently available (ready: false) — they may be unavailable or unsupported by this workflow; inspect the estimate with --dry-run --json, or pass --allow-not-ready to submit anyway"))
+	}
+	if !quote.Ready {
+		// --allow-not-ready: proceed, but say so BEFORE the confirmation, where a
+		// human can still decline.
+		fmt.Fprintln(errw, ui.For(errw).Warn(allowNotReadyWarning))
 	}
 
 	cost := quote.Cost.Total
@@ -2021,6 +2050,11 @@ func confirmGenerate(cmd *cobra.Command, o generateOpts, built *resolvedGraph, c
 // reports what the estimate did rather than what the user typed.
 const promptNotChecked = "<not checked by --dry-run>"
 
+// allowNotReadyWarning is the ONE line both the --dry-run quote and the submit
+// path print for a ready:false estimate under --allow-not-ready. It states what
+// the server said and what this CLI will do, and promises no output (item 28).
+const allowNotReadyWarning = "The server reports the resources for this job are NOT currently available (ready: false). --allow-not-ready is set, so this CLI submits it anyway: it may start late or never produce an output, and like any submit it is charged when the server accepts it."
+
 // printGenerateQuote renders the --dry-run breakdown. Factor and fixed keys are
 // printed VERBATIM — they are server-owned, and inventing friendlier labels is
 // how a vendored mapping starts.
@@ -2162,8 +2196,12 @@ func printGenerateQuote(out, errw io.Writer, built *resolvedGraph, o generateOpt
 		// #279's failing checkpoints came back as HTTP 400s rather than as
 		// ready:false. Caveating `true` as unobservable while promoting `false`
 		// on the same unread evidence is the same mistake twice.
-		fmt.Fprintln(errw, ui.For(errw).Warn(
-			"The server reports the resources for this job are NOT currently available (ready: false) — this CLI refuses to submit in that state."))
+		if o.allowNotReady {
+			fmt.Fprintln(errw, ui.For(errw).Warn(allowNotReadyWarning))
+		} else {
+			fmt.Fprintln(errw, ui.For(errw).Warn(
+				"The server reports the resources for this job are NOT currently available (ready: false) — this CLI refuses to submit in that state."))
+		}
 	}
 	// The caveat belongs on stderr next to the number, every time. A user who
 	// reads only the total will otherwise treat it as a quote.
