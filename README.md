@@ -1799,6 +1799,15 @@ generator.
 > what actually ran. Warned by default; `--fail-on-substitution` refuses on the
 > estimate, before any spend.
 
+**When the estimate says `Resources ready: false`.** The CLI refuses to submit
+by default. `--allow-not-ready` submits anyway, which is what the site's own
+generator does (it shows a *Potentially slow generation* notice and lets you
+generate). Image edits on the OpenAI ecosystem (`--ecosystem OpenAI --image …`)
+were measured reporting `ready: false` on every estimate while the same job ran
+from the site, so they need the flag. A `ready: false` job may start late or
+never produce an output, and like any submit it is charged when the server
+accepts it.
+
 **Which Buzz pays.** `--buzz-type blue|yellow|green` picks the account, the
 same choice as the **Pay with** menu in the site's generator. Without it the
 server decides: blue first, then the site's own Buzz. On civitai.red the site

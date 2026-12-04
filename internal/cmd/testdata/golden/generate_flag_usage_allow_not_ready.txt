@@ -1,0 +1,1 @@
+submit even when the estimate reports ready: false (the default refuses). The site's own generator does the same: it shows a 'Potentially slow generation' notice and lets you generate. ready: false means the server cannot start the job right away, and it can also mean the job will never run; like any submit, it is charged when the server accepts it

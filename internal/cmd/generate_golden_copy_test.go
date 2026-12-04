@@ -139,6 +139,21 @@ func TestGoldenSpendCopy(t *testing.T) {
 		assertGolden(t, "generate_flag_usage_timeout", f.Usage)
 	})
 
+	// --- --allow-not-ready: the flag usage and the warning ------------------
+	// Both tell the user a ready:false job is charged when the server accepts
+	// it. The warning is the line printed beside the confirmation (and on the
+	// --dry-run quote), so it is the copy read at the moment of spending.
+	t.Run("generate_flag_usage_allow_not_ready", func(t *testing.T) {
+		f := newGenerateCmd().Flags().Lookup("allow-not-ready")
+		if f == nil {
+			t.Fatal("CONTROL failure: --allow-not-ready is gone")
+		}
+		assertGolden(t, "generate_flag_usage_allow_not_ready", f.Usage)
+	})
+	t.Run("generate_allow_not_ready_warning", func(t *testing.T) {
+		assertGolden(t, "generate_allow_not_ready_warning", allowNotReadyWarning)
+	})
+
 	// 🔴 THE --input UNKNOWN-KEY WARNING, ADDED BY #343 — AND IT IS THE THIRD
 	// TIME THIS FILE'S HEADER HAS BEEN PROVED RIGHT. This surface was not pinned,
 	// and what it said was: "the server SILENTLY IGNORES keys it does not declare:
