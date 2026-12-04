@@ -101,7 +101,8 @@ type Blob struct {
 	Height        *int    `json:"height"`
 }
 
-// stepOutput covers the output containers an image-producing step can use. The
+// stepOutput covers the output containers an image-producing step can use, plus
+// the video step's two (see Video below). The
 // orchestrator's step output is a discriminated union keyed on the step's
 // `$type`; rather than vendor the 51-engine table (this repo's anti-mirror
 // rule), all three image-shaped containers are read and whichever is populated
@@ -111,6 +112,25 @@ type stepOutput struct {
 	Images []Blob `json:"images"`
 	Blobs  []Blob `json:"blobs"`
 	Blob   *Blob  `json:"blob"`
+	// Video and AdditionalVideos are the `videoGen` step's containers — a
+	// SINGULAR `video` (the primary slot) plus `additionalVideos` for engines
+	// that batch several clips in one job. Read them exactly as the site does:
+	// civitai/civitai -> src/server/services/orchestrator/
+	// orchestration-new.service.ts `normalizeStepOutput`, case 'videoGen':
+	// `[...(output.video ? [video] : []), ...(output.additionalVideos ?? [])]`;
+	// the orchestrator client types them as `VideoGenOutput { video?: VideoBlob;
+	// additionalVideos?: VideoBlob[] | null }`.
+	//
+	// 🔴 Without these two fields a succeeded videoGen workflow decodes to ZERO
+	// outputs — none of images/blobs/blob is populated on a videoGen step — so
+	// `generate` would report "succeeded but produced no deliverable outputs —
+	// it was charged" for a clip sitting on the server, and `workflows get`
+	// listed none (shown red against the pre-change decoder by
+	// TestGetWorkflow_VideoGenStepYieldsItsClips). The video step's
+	// `draftCache` blob is deliberately NOT read: it is an encrypted re-render
+	// cache, not a deliverable.
+	Video            *Blob  `json:"video"`
+	AdditionalVideos []Blob `json:"additionalVideos"`
 	// Errors is the orchestrator's own account of why the step failed, and it is
 	// a SIBLING OF `images` INSIDE `output` — not a field on the step, and not an
 	// array of objects. Measured across 8 real workflows (civitai/cli#367): the
@@ -308,6 +328,14 @@ func (s Step) blobs() []Blob {
 		return s.Output.Blobs
 	case s.Output.Blob != nil:
 		return []Blob{*s.Output.Blob}
+	case s.Output.Video != nil || len(s.Output.AdditionalVideos) > 0:
+		// Primary first, then the batch remainder — the site's order, which is
+		// what makes {n} in an --out-name the same clip the site shows as n.
+		var out []Blob
+		if s.Output.Video != nil {
+			out = append(out, *s.Output.Video)
+		}
+		return append(out, s.Output.AdditionalVideos...)
 	}
 	return nil
 }

@@ -260,10 +260,10 @@ func TestBlobStatusError_PointsAtTheExpiryRemedy(t *testing.T) {
 
 // The workflow id is server-supplied, so it must not be able to steer the write.
 func TestRenderOutName_RejectsAHostileWorkflowId(t *testing.T) {
-	if _, err := renderOutName("", "/", 1, "https://x/a.jpeg"); err == nil {
+	if _, err := renderOutName("", "/", 1, blobExtension("https://x/a.jpeg")); err == nil {
 		t.Error("a degenerate workflow id must be rejected")
 	}
-	got, err := renderOutName("", "../../etc/passwd", 1, "https://x/a.jpeg")
+	got, err := renderOutName("", "../../etc/passwd", 1, blobExtension("https://x/a.jpeg"))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

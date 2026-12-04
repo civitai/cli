@@ -46,11 +46,54 @@ func blobExtension(rawURL string) string {
 	if err != nil {
 		return ".bin"
 	}
-	ext := path.Ext(u.Path)
+	return boundedExtension(path.Ext(u.Path))
+}
+
+// boundedExtension is the ONE bound on what {ext} may expand to: a dot plus 1-8
+// alphanumerics, lower-cased, else ".bin". Every extension source passes
+// through it, so no caller can hand renderOutName raw server text.
+func boundedExtension(ext string) string {
 	if !safeExtension.MatchString(ext) {
 		return ".bin"
 	}
 	return strings.ToLower(ext)
+}
+
+// defaultExtensionByBlobType is the extension an output is named with when
+// neither its URL nor its blob id carries one. It is the site's own table,
+// verbatim (civitai/civitai -> src/components/ImageGeneration/utils/
+// output-download.ts `DEFAULT_EXTENSION = { video: 'mp4' }`): only a video has
+// a default, and everything else stays ".bin" rather than being guessed.
+var defaultExtensionByBlobType = map[string]string{"video": ".mp4"}
+
+// outputExtension decides an output's {ext}, from the most to the least
+// specific evidence:
+//
+//  1. the URL path's extension — what every image output has always used, so
+//     an image run names its files exactly as before;
+//  2. the blob ID's extension — what the SITE names a download by (output-
+//     download.ts reads `output.id`; the platform's own fixtures use ids like
+//     `c.mp4`). NOT observed on a live video run from this CLI — none was
+//     submitted, because a submit spends Buzz;
+//  3. the blob TYPE's default — the site's `video -> mp4`.
+//
+// 🔴 Without 2 and 3 a video whose URL path carried no extension would be saved
+// as `<n>.bin` — a playable clip under a name no player opens. (1) stays first,
+// so an output whose URL already carried an extension is named exactly as
+// before; only an output that used to fall through to `.bin` can change name.
+func outputExtension(o genapi.Output) string {
+	if o.URL != nil {
+		if ext := blobExtension(*o.URL); ext != ".bin" {
+			return ext
+		}
+	}
+	if ext := boundedExtension(path.Ext(o.ID)); ext != ".bin" {
+		return ext
+	}
+	if ext, ok := defaultExtensionByBlobType[strings.ToLower(strings.TrimSpace(o.Type))]; ok {
+		return ext
+	}
+	return ".bin"
 }
 
 // defaultOutNameTemplate is the historical scheme `<workflowId>-<n>.<ext>`,
@@ -76,7 +119,7 @@ var outNamePlaceholder = regexp.MustCompile(`\{[^{}]*\}`)
 // bounded value, {n} to a decimal integer); outputTarget is what enforces
 // containment on the whole rendered name, and planOutputTarget is what keeps the
 // two from ever being called apart.
-func renderOutName(tmpl, workflowID string, n int, rawURL string) (string, error) {
+func renderOutName(tmpl, workflowID string, n int, ext string) (string, error) {
 	// Only a TRULY empty template means "use the default" — the flag's own zero
 	// value. A whitespace-only template is a mistake the user typed, and both
 	// available silent answers are wrong: writing a file named "   ", or quietly
@@ -98,9 +141,10 @@ func renderOutName(tmpl, workflowID string, n int, rawURL string) (string, error
 		case "{n}":
 			return strconv.Itoa(n)
 		case "{ext}":
-			// The BOUNDED extension, never raw URL text: blobExtension replaces
-			// anything that is not a dot plus 1-8 alphanumerics with .bin.
-			return blobExtension(rawURL)
+			// The BOUNDED extension, never raw server text: boundedExtension
+			// replaces anything that is not a dot plus 1-8 alphanumerics with
+			// .bin, whichever source (outputExtension) the caller took it from.
+			return boundedExtension(ext)
 		}
 		if unknown == "" {
 			unknown = ph
@@ -151,8 +195,8 @@ func outputTarget(outDir, name string) (string, error) {
 // anything is submitted, so a broken template is a usage error instead of a
 // post-charge dead end, and downloadOutputs renders the real ones. A second path
 // would be a second rule, and the rule here is a security boundary.
-func planOutputTarget(tmpl, outDir, workflowID string, n int, rawURL string) (string, error) {
-	name, err := renderOutName(tmpl, workflowID, n, rawURL)
+func planOutputTarget(tmpl, outDir, workflowID string, n int, ext string) (string, error) {
+	name, err := renderOutName(tmpl, workflowID, n, ext)
 	if err != nil {
 		return "", err
 	}
@@ -501,7 +545,7 @@ func downloadOutputs(ctx context.Context, fetch blobFetcher, out, errw io.Writer
 			// `"url": null` is partitioned into `kept` and arrives right here.
 			return nil, fmt.Errorf("output %s is marked available but carries no URL — nothing to download", safeTermSingle(dashIfEmpty(o.ID)))
 		}
-		target, err := planOutputTarget(outName, outDir, workflowID, i+1, *o.URL)
+		target, err := planOutputTarget(outName, outDir, workflowID, i+1, outputExtension(o))
 		if err != nil {
 			return nil, err
 		}

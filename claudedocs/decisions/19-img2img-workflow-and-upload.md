@@ -104,6 +104,18 @@ actually measured:
   breaks — which is why the width bound and the adjacency assertions above are
   separate guards rather than redundant ones.
 
+## 🔴 (a) "the workflow value stays txt2img" is about IMAGE editing — video sends `img2vid`
+
+`--image` with a VIDEO `--ecosystem` sends `workflow: "img2vid"`, and that does
+not contradict (a). (a) holds because the server PROMOTES `txt2img` + images to
+`img2img:edit`; there is no such promotion for video (`normalizeVideoWorkflow`
+only demotes), and a `txt2img` request naming a video ecosystem is re-pointed at
+an image ecosystem and billed — measured, pre-change: `--ecosystem Veo3 --image`
+priced 1 Buzz with image factors. Which keys are video ecosystems is the bounded
+table recorded in item 13's file ("THE VIDEO ECOSYSTEM TABLE"); read it there.
+The img2img caveat (b) does not print on a video run: an img2vid graph REQUIRES
+its image, so it cannot be dropped into a text-only job.
+
 ## The stub thesis this item's trigger replaced
 
 Waves 1–3 of the evidence split (#290, #305, #310) left a multi-line STUB in

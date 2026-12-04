@@ -275,7 +275,7 @@ func TestGraph_UnsetFieldsAreAbsent(t *testing.T) {
 	m := marshalToMap(t, Graph{Workflow: "txt2img", Prompt: "a cat"})
 
 	for _, k := range []string{"steps", "cfgScale", "quantity", "seed", "sampler", "ecosystem",
-		"aspectRatio", "negativePrompt", "model", "resources"} {
+		"aspectRatio", "negativePrompt", "model", "resources", "duration"} {
 		if _, ok := m[k]; ok {
 			t.Errorf("unset field %q is PRESENT on the wire as %#v — it must be absent", k, m[k])
 		}
