@@ -203,6 +203,13 @@ func envTruthy(v string) bool {
 // Endpoint returns the endpoint advertised for urn under schema, or fallback on
 // any failure. It never returns an error: the Reason says why it fell back.
 func (r *Resolver) Endpoint(ctx context.Context, schema, urn, fallback string) Resolution {
+	return r.endpoint(ctx, schema, urn, fallback, "")
+}
+
+// endpoint is Endpoint with an optional host pin: when pinHost is not "", an
+// endpoint (from the registry or the cache) whose host is not EXACTLY pinHost
+// is rejected and the fallback used. A pinned rejection writes no cache.
+func (r *Resolver) endpoint(ctx context.Context, schema, urn, fallback, pinHost string) Resolution {
 	fb := func(reason string) Resolution {
 		return Resolution{URL: fallback, Source: SourceFallback, Reason: reason}
 	}
@@ -216,6 +223,9 @@ func (r *Resolver) Endpoint(ctx context.Context, schema, urn, fallback string) R
 	}
 	now := r.now()
 	if ep, ok := r.cached(urn, now); ok {
+		if err := checkPin(ep, pinHost); err != nil {
+			return fb(err.Error())
+		}
 		return Resolution{URL: ep, Source: SourceCache}
 	}
 	key := schema + "|" + r.BaseURL
@@ -239,6 +249,9 @@ func (r *Resolver) Endpoint(ctx context.Context, schema, urn, fallback string) R
 	if err := r.validate(ep); err != nil {
 		return fb(err.Error())
 	}
+	if err := checkPin(ep, pinHost); err != nil {
+		return fb(err.Error())
+	}
 	// The snapshot is written once, by the first lookup it answers: a run
 	// that only ever falls back writes no cache.
 	if !r.stored {
@@ -254,8 +267,31 @@ func (r *Resolver) Endpoint(ctx context.Context, schema, urn, fallback string) R
 // fallback when the registry gives nothing usable. The error is only for a URN
 // this package has no fallback for and the registry did not answer.
 func (r *Resolver) Resolve(ctx context.Context, urn string) (endpoint, source string, err error) {
+	return r.resolve(ctx, urn, "")
+}
+
+// ResolveCredentialed is Resolve for a request that carries the user's
+// credential. On top of Resolve's checks, the endpoint's host (port included)
+// must be EXACTLY baseURL's host — the host the CLI already sends that
+// credential to (https://civitai.com in production) — so a registry answer can
+// move the route on that host but cannot hand the credential to any other
+// civitai.com host. Anything else is rejected and the fallback used. A baseURL
+// that does not parse to an https URL with a host rejects every endpoint.
+//
+// This is deliberately narrower than the *.civitai.com allowlist anonymous
+// resolution uses, until the registry's service entities are signed (the
+// registered-services phase, step 1b); it widens then.
+func (r *Resolver) ResolveCredentialed(ctx context.Context, urn, baseURL string) (endpoint, source string, err error) {
+	pin := "\x00unpinnable"
+	if u, perr := url.Parse(baseURL); perr == nil && u.Scheme == "https" && u.Host != "" {
+		pin = strings.ToLower(u.Host)
+	}
+	return r.resolve(ctx, urn, pin)
+}
+
+func (r *Resolver) resolve(ctx context.Context, urn, pinHost string) (endpoint, source string, err error) {
 	fallback, known := Fallback(urn)
-	res := r.Endpoint(ctx, ServiceSchema, urn, fallback)
+	res := r.endpoint(ctx, ServiceSchema, urn, fallback, pinHost)
 	if res.Source == SourceFallback && !known {
 		return "", string(SourceFallback), fmt.Errorf("no endpoint for %s: %s", urn, res.Reason)
 	}
@@ -281,6 +317,22 @@ func (r *Resolver) ttl() time.Duration {
 		return r.TTL
 	}
 	return DefaultTTL
+}
+
+// checkPin rejects ep unless pinHost is "" or ep's host (port included,
+// case-insensitive) is exactly pinHost.
+func checkPin(ep, pinHost string) error {
+	if pinHost == "" {
+		return nil
+	}
+	u, err := url.Parse(ep)
+	if err != nil {
+		return fmt.Errorf("endpoint %q does not parse: %v", ep, err)
+	}
+	if h := strings.ToLower(u.Host); h != pinHost {
+		return fmt.Errorf("endpoint host %q is not the base host %q a credential may be sent to", h, pinHost)
+	}
+	return nil
 }
 
 // lookup reads urn's endpoint out of a snapshot.

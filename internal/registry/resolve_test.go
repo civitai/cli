@@ -161,3 +161,68 @@ func TestResolveUnknownURNWithoutFallbackErrors(t *testing.T) {
 		t.Errorf("advertised: %q %q %v", ep, src, err)
 	}
 }
+
+// TestResolveCredentialedPinsTheBaseHost: until service entities are signed, a
+// credentialed lookup follows only an endpoint on EXACTLY the base host. A
+// sibling *.civitai.com endpoint is rejected (fallback, nothing cached) while
+// the anonymous lookup of the same snapshot accepts it.
+func TestResolveCredentialedPinsTheBaseHost(t *testing.T) {
+	const base = "https://civitai.com"
+	ctx := context.Background()
+
+	t.Run("sibling host: credentialed rejected", func(t *testing.T) {
+		srv, n := server(t, 200, snapshotBody(liveCatalog, liveSubmit), false)
+		r := resolver(t, srv.URL)
+		ep, src, err := r.ResolveCredentialed(ctx, URNAppSubmit, base)
+		if err != nil || ep != "https://civitai.com/api/v1/blocks" || src != "fallback" {
+			t.Fatalf("credentialed: %q %q %v; want the fallback", ep, src, err)
+		}
+		if _, statErr := os.Stat(r.CachePath); !os.IsNotExist(statErr) {
+			t.Errorf("a pinned rejection wrote the cache (stat err %v)", statErr)
+		}
+		// The same answer, anonymous: accepted.
+		if ep, src, _ := r.Resolve(ctx, URNAppSubmit); ep != liveSubmit || src != "registry" {
+			t.Errorf("anonymous: %q %q; want %s from registry", ep, src, liveSubmit)
+		}
+		// Served from the cache now, the credentialed lookup still refuses it.
+		r2 := New(r.CachePath)
+		r2.BaseURL = r.BaseURL
+		if ep, src, _ := r2.ResolveCredentialed(ctx, URNAppSubmit, base); ep != "https://civitai.com/api/v1/blocks" || src != "fallback" {
+			t.Errorf("credentialed from cache: %q %q; want the fallback", ep, src)
+		}
+		if ep, src, _ := r2.Resolve(ctx, URNAppSubmit); ep != liveSubmit || src != "cache" {
+			t.Errorf("anonymous from cache: %q %q", ep, src)
+		}
+		if *n != 1 {
+			t.Errorf("requests = %d, want 1", *n)
+		}
+	})
+
+	t.Run("exact base host: credentialed accepted", func(t *testing.T) {
+		// A path the fallback does not have, so only the registry can produce it.
+		const onBase = "https://civitai.com/api/v2/blocks"
+		srv, _ := server(t, 200, snapshotBody(liveCatalog, onBase), false)
+		r := resolver(t, srv.URL)
+		if ep, src, err := r.ResolveCredentialed(ctx, URNAppSubmit, base+"/"); err != nil || ep != onBase || src != "registry" {
+			t.Fatalf("credentialed: %q %q %v; want %s from registry", ep, src, err, onBase)
+		}
+		if ep, src, _ := r.ResolveCredentialed(ctx, URNAppSubmit, "https://CIVITAI.com"); ep != onBase || src != "cache" {
+			t.Errorf("credentialed, base host in another case: %q %q", ep, src)
+		}
+	})
+
+	t.Run("port and unusable bases are not the base host", func(t *testing.T) {
+		srv, _ := server(t, 200, upsert(URNAppSubmit, "https://civitai.com:8443/api/v1/blocks")+liveEvent, false)
+		r := resolver(t, srv.URL)
+		if ep, src, _ := r.ResolveCredentialed(ctx, URNAppSubmit, base); src != "fallback" || ep != "https://civitai.com/api/v1/blocks" {
+			t.Errorf("other port: %q %q; want the fallback", ep, src)
+		}
+		srv, _ = server(t, 200, upsert(URNAppSubmit, "https://civitai.com/api/v2/blocks")+liveEvent, false)
+		for _, bad := range []string{"", "http://civitai.com", "civitai.com", "://x"} {
+			r = resolver(t, srv.URL)
+			if _, src, _ := r.ResolveCredentialed(ctx, URNAppSubmit, bad); src != "fallback" {
+				t.Errorf("base %q: source %q; an unusable base must pin nothing open", bad, src)
+			}
+		}
+	})
+}

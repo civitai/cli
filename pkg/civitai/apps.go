@@ -27,7 +27,16 @@ func (c *Client) getCatalogInto(ctx context.Context, sub string, q url.Values, o
 	fixed := c.BaseURL + AppCatalogPath
 	endpoint := fixed
 	if c.Services != nil {
-		if ep, _, err := c.Services.Resolve(ctx, AppCatalogURN); err == nil && ep != "" {
+		// A credential attached to the request (or one that could not be read,
+		// which the request itself will then fail on) pins the endpoint to
+		// BaseURL's host; an anonymous read takes any allowed host.
+		resolve := c.Services.Resolve
+		if tok, terr := c.token(ctx); terr != nil || tok != "" {
+			resolve = func(ctx context.Context, urn string) (string, string, error) {
+				return c.Services.ResolveCredentialed(ctx, urn, c.BaseURL)
+			}
+		}
+		if ep, _, err := resolve(ctx, AppCatalogURN); err == nil && ep != "" {
 			endpoint = strings.TrimRight(ep, "/")
 		}
 	}
@@ -44,6 +53,15 @@ func (c *Client) getCatalogInto(ctx context.Context, sub string, q url.Values, o
 		return nil, readError(status, raw)
 	}
 	return decodeBody(path, status, raw, out)
+}
+
+// token is the credential a request would carry: "" when there is no token
+// source or it yields none (an anonymous read).
+func (c *Client) token(ctx context.Context) (string, error) {
+	if c.Tokens == nil {
+		return "", nil
+	}
+	return c.Tokens.Token(ctx)
 }
 
 // endpointDown reports whether a request's outcome says the endpoint itself is

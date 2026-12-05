@@ -18,11 +18,20 @@ type fakeServices struct {
 	endpoint, source string
 	err              error
 	resolved         []string
+	credBases        []string // baseURL of each ResolveCredentialed call
+	anonymous        int      // Resolve calls
 	failedOver       []string
 }
 
 func (f *fakeServices) Resolve(_ context.Context, urn string) (string, string, error) {
 	f.resolved = append(f.resolved, urn)
+	f.anonymous++
+	return f.endpoint, f.source, f.err
+}
+
+func (f *fakeServices) ResolveCredentialed(_ context.Context, urn, baseURL string) (string, string, error) {
+	f.resolved = append(f.resolved, urn)
+	f.credBases = append(f.credBases, baseURL)
 	return f.endpoint, f.source, f.err
 }
 
@@ -59,8 +68,12 @@ func (rt *recordingRT) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func catalogClient(t *testing.T, base string, svc ServiceResolver, rt *recordingRT) *Client {
+	return catalogClientWithToken(t, base, "tok", svc, rt)
+}
+
+func catalogClientWithToken(t *testing.T, base, token string, svc ServiceResolver, rt *recordingRT) *Client {
 	t.Helper()
-	c := New(base, "tok")
+	c := New(base, token)
 	c.HTTP = &http.Client{Transport: rt}
 	zero := time.Duration(0)
 	c.RetryBackoffBase = &zero
@@ -94,6 +107,8 @@ func TestCatalogURLComposition(t *testing.T) {
 		{"registry endpoint with a trailing slash", &fakeServices{endpoint: "https://civitai.com/api/v1/apps/", source: "cache"},
 			"https://civitai.com/api/v1/apps?kind=onsite&limit=5",
 			"https://civitai.com/api/v1/apps/my-app"},
+		// Composition only: the fake does not apply the host pin, which the
+		// real resolver enforces for credentialed lookups (registry tests).
 		{"registry endpoint moved", &fakeServices{endpoint: "https://catalog-5d1e.civitai.com/v2/apps", source: "registry"},
 			"https://catalog-5d1e.civitai.com/v2/apps?kind=onsite&limit=5",
 			"https://catalog-5d1e.civitai.com/v2/apps/my-app"},
@@ -174,5 +189,32 @@ func TestCatalogFallbackEndpointIsNotRetried(t *testing.T) {
 	}
 	if len(rt.urls) != 1 || len(svc.failedOver) != 0 {
 		t.Errorf("urls=%v failOver=%v, want one request and no fail-over", rt.urls, svc.failedOver)
+	}
+}
+
+// TestCatalogResolvesCredentialedOnlyWithACredential: a catalog read carrying a
+// token resolves through ResolveCredentialed pinned to BaseURL; an anonymous
+// read uses the wider Resolve.
+func TestCatalogResolvesCredentialedOnlyWithACredential(t *testing.T) {
+	for _, tc := range []struct {
+		token     string
+		wantCred  bool
+		wantBases string
+	}{
+		{"tok", true, "https://civitai.com"},
+		{"", false, ""},
+	} {
+		svc := &fakeServices{endpoint: "https://civitai.com/api/v1/apps", source: "registry"}
+		rt := &recordingRT{body: catalogDetailBody}
+		c := catalogClientWithToken(t, "https://civitai.com", tc.token, svc, rt)
+		if _, _, err := c.GetApp(context.Background(), "my-app"); err != nil {
+			t.Fatalf("token %q: %v", tc.token, err)
+		}
+		if got := len(svc.credBases) == 1; got != tc.wantCred || strings.Join(svc.credBases, ",") != tc.wantBases {
+			t.Errorf("token %q: credentialed calls %v, want %q", tc.token, svc.credBases, tc.wantBases)
+		}
+		if wantAnon := !tc.wantCred; (svc.anonymous == 1) != wantAnon {
+			t.Errorf("token %q: anonymous Resolve calls = %d", tc.token, svc.anonymous)
+		}
 	}
 }

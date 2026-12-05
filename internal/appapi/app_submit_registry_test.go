@@ -20,6 +20,8 @@ type fakeSubmitServices struct {
 	mu         sync.Mutex
 	endpoint   string
 	resolved   []string
+	credBases  []string // baseURL of each ResolveCredentialed call
+	anonymous  int      // Resolve calls: the submit family must make none
 	failedOver []string
 }
 
@@ -27,6 +29,15 @@ func (f *fakeSubmitServices) Resolve(_ context.Context, urn string) (string, str
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.resolved = append(f.resolved, urn)
+	f.anonymous++
+	return f.endpoint, "registry", nil
+}
+
+func (f *fakeSubmitServices) ResolveCredentialed(_ context.Context, urn, baseURL string) (string, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.resolved = append(f.resolved, urn)
+	f.credBases = append(f.credBases, baseURL)
 	return f.endpoint, "registry", nil
 }
 
@@ -127,6 +138,8 @@ func TestAppSubmitURLComposition(t *testing.T) {
 		{"registry endpoint = live", "https://civitai.com/api/v1/blocks",
 			"https://civitai.com/api/v1/blocks/submit-version",
 			"https://civitai.com/api/v1/blocks/submissions?blockId=s"},
+		// Composition only: the fake does not apply the host pin, which the
+		// real resolver enforces for credentialed lookups (registry tests).
 		{"registry endpoint moved", "https://" + movedSubmitHost + "/v2/blocks/",
 			"https://" + movedSubmitHost + "/v2/blocks/submit-version",
 			"https://" + movedSubmitHost + "/v2/blocks/submissions?blockId=s"},
@@ -146,6 +159,12 @@ func TestAppSubmitURLComposition(t *testing.T) {
 			}
 			if rig.services != nil && (len(rig.services.resolved) != 2 || rig.services.resolved[0] != "urn:apps.civitai.com:service/app-submit@1") {
 				t.Errorf("resolved %v, want the app-submit URN twice", rig.services.resolved)
+			}
+			// Every app-submit request carries a credential: both lookups are
+			// credentialed, pinned to the client's base, and none is anonymous.
+			if rig.services != nil && (rig.services.anonymous != 0 || strings.Join(rig.services.credBases, ",") != "https://civitai.com,https://civitai.com") {
+				t.Errorf("credentialed lookups %v, anonymous %d; want 2 pinned to https://civitai.com and 0 anonymous",
+					rig.services.credBases, rig.services.anonymous)
 			}
 		})
 	}

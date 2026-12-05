@@ -669,7 +669,9 @@ func (c *Client) appSubmitBase(ctx context.Context) (base string, resolved bool)
 	if c.Services == nil {
 		return fixed, false
 	}
-	ep, _, err := c.Services.Resolve(ctx, AppSubmitURN)
+	// Every app-submit request carries the user's credential, so the endpoint
+	// is pinned to BaseURL's host (ResolveCredentialed).
+	ep, _, err := c.Services.ResolveCredentialed(ctx, AppSubmitURN, c.BaseURL)
 	if err != nil || ep == "" {
 		return fixed, false
 	}

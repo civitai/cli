@@ -1480,7 +1480,11 @@ civitai app search panorama --verbose   # stderr: which endpoint, and from where
   because the submission may already exist. Discovery is used only on the
   default base: with `CIVITAI_BASE_URL` (or `CIVITAI_SUBMIT_PATH`) set, every
   route stays on that base as before. `app withdraw` and `app dev-token` are not
-  advertised by the registry and are not discovered.
+  advertised by the registry and are not discovered. A request that carries
+  your credential (every app-submit request, and the catalog when you are
+  logged in) follows a discovered endpoint only if its host is exactly the
+  CLI's base host (`civitai.com`); any other host falls back. Anonymous
+  requests (`app search`) accept any `https` host on `civitai.com`.
 
 ## App metrics
 
