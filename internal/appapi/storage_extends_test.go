@@ -54,7 +54,7 @@ func TestSubmitExplainsEveryStorageExtendsReason(t *testing.T) {
 		"extends_import_missing":     "no storage.imports entry covers the source app's collection",
 		"extends_import_readwrite":   `the import covering the source is "readwrite"; an extension needs access "read"`,
 		"extends_limit":              "more than 4 collections declare extends",
-		"extends_not_in_cohort":      "your account may not add or change an extends yet",
+		"extends_not_in_cohort":      "extensions are in a limited rollout and the platform has not enabled them for the account that submitted the version; remove the new extends",
 		"extends_base_not_found":     "the source app has no approved version, or its approved manifest does not declare that collection",
 		"extends_not_exportable":     "the source collection is declared exportable: false",
 		"extends_property_collision": "this collection's schema declares a top-level property the source collection's schema also declares",
