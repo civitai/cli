@@ -1832,8 +1832,8 @@ GeminiOmni and MiniMaxH3 snap the still to a fixed set of ratios and send that,
 so a still that is not already one of them is refused (crop it — a 4:5 still on
 Veo3 went out as 1:1 and failed); Seedance never reads the still, so
 `--aspect-ratio` is required there and must match it; Kling, Vidu and HappyHorse
-send no ratio. For a vertical clip, crop the still to 9:16. Seedance's provider
-refuses a still that "may contain real person". `--checkpoint`,
+send no ratio. For a vertical clip, crop the still to 9:16. Measured once: Seedance
+refused a still of a photoreal person (2026-12-04). `--checkpoint`,
 `--lora` and `--quantity` are refused on a video run. Each ecosystem's options
 are listed in `civitai generate --help`. Other video ecosystems (Wan, LTXV,
 Flux3Video, HyV1) are refused rather than sent.

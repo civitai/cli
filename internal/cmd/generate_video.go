@@ -116,14 +116,20 @@ type videoEcosystem struct {
 // 200 and billed in every case, and the whatIf reply carries no echo of what
 // the server kept. So `--duration 20` on MiniMaxH3 would bill a 15-second clip,
 // and `--aspect-ratio 9:16` on Veo3 image-to-video would be thrown away and the
-// ratio taken from the image. The only place either can be caught before the
+// ratio snapped from the image instead. The only place either can be caught before the
 // spend is here.
 //
-// The direction a stale row fails in is REFUSAL, never a charge: an out-of-date
-// row refuses a value the server would now accept (fix: update the row), and an
-// ecosystem missing from the table is refused by name. Nothing in it widens what
-// is sent. Rows describe the DEFAULT model version only — options differ per
-// version (Kling's legacy build takes 5 or 10 seconds, its V3 5–15, its V4
+// The direction a stale ROW fails in is REFUSAL, never a charge: an
+// out-of-date row refuses a value the server would now accept (fix: update the
+// row). 🔴 A video ecosystem MISSING from this file is a different case and it
+// does NOT fail closed: only the keys in unsupportedVideoEcosystems are refused
+// by name, and that list is a hand-kept mirror of the server's video hub. An
+// engine added upstream after it was last checked is in neither list, goes out
+// as `txt2img`, and is re-pointed at an image ecosystem and billed — the exact
+// pre-video hazard. Re-check the list whenever upstream adds a video engine
+// (claudedocs/decisions/13, "THE VIDEO ECOSYSTEM TABLE"). Nothing in the table
+// widens what is sent. Rows describe the DEFAULT model version only — options
+// differ per version (Kling's legacy build takes 5 or 10 seconds, its V3 5–15, its V4
 // 3–30), which is why --checkpoint is refused on the video path.
 //
 // Every row was read from the graph file named in `source`; the dry-run

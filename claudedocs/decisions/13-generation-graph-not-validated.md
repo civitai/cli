@@ -155,6 +155,19 @@ UNKNOWN — the server code states no such rule for any video engine
 mentions people), and no other provider policy is referenced in the code. Do
 not record any of them as permitting it.
 
+**🔴 THE KEY LISTS ARE A HAND-KEPT MIRROR AND DO NOT FAIL CLOSED.**
+`videoEcosystems` plus `unsupportedVideoEcosystems` mirror the video hub's
+branch keys in civitai/civitai
+`src/shared/form-graph/generation/video/hub.graph.ts:94-121` — checked at
+`0c378162b3` and re-checked unchanged at `317d279c09` (2026-12-05). A video
+engine added upstream after that is in NEITHER list: it is not refused, goes out
+as `txt2img`, and is re-pointed at an image ecosystem and billed — the original
+hazard. Re-check both lists against that file whenever upstream adds a video
+engine. The whatIf reply cannot close this at runtime: it echoes no workflow,
+output type or ecosystem (`orchestration-new.service.ts` `whatIfFromGraph`
+returns cost, transactions, ready, preparation and the substitution/warning
+records only).
+
 **What it does NOT cover:** a NEW video ecosystem is neither driven nor refused
 until listed (it goes out as `txt2img`, exactly the pre-change hazard); and
 Wan/LTXV are refused because their handlers emit `suppressOutput` intermediate

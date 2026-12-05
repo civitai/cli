@@ -485,9 +485,7 @@ refused (crop it first — a 4:5 still on Veo3 went out as 1:1 and failed);
 "--aspect-ratio … REQUIRED" means the image is never consulted and the server
 would otherwise send its default; "image sent as given" means no ratio is sent
 and the provider decides. For a vertical clip, crop the still to 9:16.
-PEOPLE IN THE IMAGE: Seedance's provider refused a still of a photoreal person
-("may contain real person", measured 2026-12-04). The other providers' rules
-are not stated anywhere this CLI can read.
+Measured once: Seedance refused a still of a photoreal person (2026-12-04).
 --checkpoint, --lora and --quantity are refused on a video run, and so is
 --negative-prompt where the list above does not name it.
 Pricing, confirmation, --max-cost and --yes work exactly as for images. Other
