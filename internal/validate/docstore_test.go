@@ -313,8 +313,11 @@ func TestVendoredSchemaStillStatesTheFeatureGates(t *testing.T) {
 		{"storage", norm(doc.Properties.Storage.Description),
 			"This schema describes the WHOLE declaration, including features the platform does not " +
 				"accept yet: today the server's manifest validation refuses `kind` \"log\", `ttlSeconds`, " +
-				"`dailyWritesPerAuthor`, `write` \"anyone\", `write` \"owner\" and `extends` with a message " +
-				"saying they are not available yet, so those validate offline and are rejected at submit."},
+				"`dailyWritesPerAuthor`, `registry`, `write` \"anyone\" and `write` \"owner\" with a message " +
+				"saying they are not available yet, so those validate offline and are rejected at submit. " +
+				"`hook`, `readHook` and `extends` are in a limited rollout: adding or changing one requires " +
+				"the platform to have enabled that feature for the account that submitted the version (see " +
+				"each one's own description)."},
 		{"kind", prop("kind"),
 			"RESERVED: civitai.com refuses \"log\" until log collections are enabled, so declare \"docs\" (or omit `kind`)."},
 		{"write (anyone)", prop("write"),
