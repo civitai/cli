@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/civitai/cli/internal/registry"
 	"github.com/civitai/cli/pkg/civitai"
 )
 
@@ -270,5 +271,42 @@ func TestSubmitPathOverrideAndUnadvertisedRoutesStayHardCoded(t *testing.T) {
 	}
 	if len(rig.services.resolved) != 0 {
 		t.Errorf("resolved %v, want no registry lookups", rig.services.resolved)
+	}
+}
+
+// TestAppSubmitOnANonProductionBaseNeverLeavesIt: through the REAL resolver, a
+// client on https://civitai.red whose registry advertises (and whose fallback
+// is) civitai.com keeps every app-submit request on civitai.red — the
+// credential never goes to another host. Both with the registry answering and
+// with discovery disabled (fallback only).
+func TestAppSubmitOnANonProductionBaseNeverLeavesIt(t *testing.T) {
+	reg := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, `event: upsert`+"\n"+`data: {"entity":{"urn":"urn:apps.civitai.com:service/app-submit@1","schemas":["urn:schema:apps.civitai.com:service@v1"],"body":{"endpoint":"https://civitai.com/api/v1/blocks"}}}`+"\n\n"+
+			"event: live\ndata: {}\n\n")
+	}))
+	t.Cleanup(reg.Close)
+	for _, disabled := range []bool{false, true} {
+		rig := newSubmitRig(t)
+		res := registry.New(t.TempDir() + "/registry-cache.json")
+		res.BaseURL = reg.URL
+		res.Disabled = disabled
+		c := NewWithSource("https://civitai.red", civitai.StaticToken("tok"), "")
+		c.HTTP = rig.client
+		c.Services = res
+		base, resolved := c.appSubmitBase(context.Background())
+		if base != "https://civitai.red/api/v1/blocks" || resolved {
+			t.Errorf("disabled=%v: appSubmitBase = %q, %v; want https://civitai.red/api/v1/blocks unresolved", disabled, base, resolved)
+		}
+		if _, err := c.ListSubmissions(context.Background(), "s"); err != nil {
+			t.Fatalf("disabled=%v: ListSubmissions: %v", disabled, err)
+		}
+		if _, err := c.SubmitVersion(context.Background(), []byte("zip"), "s", "1.0.0", Provenance{}); err != nil {
+			t.Fatalf("disabled=%v: SubmitVersion: %v", disabled, err)
+		}
+		want := "https://civitai.red/api/v1/blocks/submissions?blockId=s https://civitai.red/api/v1/blocks/submit-version"
+		if got := strings.Join(rig.calls(), " "); got != want {
+			t.Errorf("disabled=%v: requested %q, want %q", disabled, got, want)
+		}
 	}
 }

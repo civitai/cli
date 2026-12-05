@@ -1482,8 +1482,13 @@ civitai app search panorama --verbose   # stderr: which endpoint, and from where
   as an error, since the fallback is the same host. A submit upload is never
   retried: after a 5xx the endpoint is dropped for the rest of the run, but the
   upload is not repeated, because the submission may already exist. Discovery
-  is used only on the default base: with `CIVITAI_BASE_URL` (or
-  `CIVITAI_SUBMIT_PATH`) set, every route stays on that base as before.
+  is used only on the default base: with `CIVITAI_BASE_URL` set, every route
+  stays on that base as before. `CIVITAI_SUBMIT_PATH` turns discovery off for
+  the `submit-version` upload only; `submissions` (`app status`, the submit
+  recovery check) and the `app doctor` rollout probe still resolve. A
+  discovered endpoint must be a bare base (a path, no query, no fragment). If
+  the registry cannot be read, it is not asked again for 5 minutes, by any
+  command.
   `app withdraw` and `app dev-token` are not advertised by the registry and are
   not discovered.
 

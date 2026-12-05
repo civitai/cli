@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Endpoints deliberately unlike both the fallbacks and production, so a
@@ -100,9 +101,10 @@ func TestResolveRejectsDisallowedEndpoints(t *testing.T) {
 			if err != nil || ep != "https://civitai.com/api/v1/apps" || src != "fallback" {
 				t.Fatalf("catalog: %q %q %v; want the fallback", ep, src, err)
 			}
-			// Positive control: the same snapshot's valid entity resolves.
-			if ep, src, _ := r.Resolve(context.Background(), URNAppSubmit); ep != liveSubmit || src != "registry" {
-				t.Fatalf("submit: %q %q; want %s from registry", ep, src, liveSubmit)
+			// Positive control: the same snapshot's valid entity resolves —
+			// from the cache, since the subscribe cached the snapshot.
+			if ep, src, _ := r.Resolve(context.Background(), URNAppSubmit); ep != liveSubmit || src != "cache" {
+				t.Fatalf("submit: %q %q; want %s from cache", ep, src, liveSubmit)
 			}
 			b, err := os.ReadFile(r.CachePath)
 			if err != nil {
@@ -177,12 +179,11 @@ func TestResolveCredentialedPinsTheBaseHost(t *testing.T) {
 		if err != nil || ep != "https://civitai.com/api/v1/blocks" || src != "fallback" {
 			t.Fatalf("credentialed: %q %q %v; want the fallback", ep, src, err)
 		}
-		if _, statErr := os.Stat(r.CachePath); !os.IsNotExist(statErr) {
-			t.Errorf("a pinned rejection wrote the cache (stat err %v)", statErr)
-		}
-		// The same answer, anonymous: accepted.
-		if ep, src, _ := r.Resolve(ctx, URNAppSubmit); ep != liveSubmit || src != "registry" {
-			t.Errorf("anonymous: %q %q; want %s from registry", ep, src, liveSubmit)
+		// The validated snapshot IS cached (the pin belongs to the lookup, and
+		// is re-checked on every cache hit), so the same answer, anonymous, is
+		// accepted from the cache.
+		if ep, src, _ := r.Resolve(ctx, URNAppSubmit); ep != liveSubmit || src != "cache" {
+			t.Errorf("anonymous: %q %q; want %s from cache", ep, src, liveSubmit)
 		}
 		// Served from the cache now, the credentialed lookup still refuses it.
 		r2 := New(r.CachePath)
@@ -220,9 +221,126 @@ func TestResolveCredentialedPinsTheBaseHost(t *testing.T) {
 		srv, _ = server(t, 200, upsert(URNAppSubmit, "https://civitai.com/api/v2/blocks")+liveEvent, false)
 		for _, bad := range []string{"", "http://civitai.com", "civitai.com", "://x"} {
 			r = resolver(t, srv.URL)
-			if _, src, _ := r.ResolveCredentialed(ctx, URNAppSubmit, bad); src != "fallback" {
-				t.Errorf("base %q: source %q; an unusable base must pin nothing open", bad, src)
+			ep, src, err := r.ResolveCredentialed(ctx, URNAppSubmit, bad)
+			if err == nil || ep != "" || src != "fallback" {
+				t.Errorf("base %q: %q %q %v; an unusable base must pin nothing open — no endpoint, an error", bad, ep, src, err)
 			}
 		}
 	})
+
+	t.Run("fallback off the base host is an error, not a URL", func(t *testing.T) {
+		// A non-production base: the registry's civitai.com answer AND the
+		// civitai.com fallback are both off its host, so no URL comes back.
+		srv, _ := server(t, 200, snapshotBody(liveCatalog, "https://civitai.com/api/v2/blocks"), false)
+		r := resolver(t, srv.URL)
+		ep, src, err := r.ResolveCredentialed(ctx, URNAppSubmit, "https://civitai.red")
+		if err == nil || ep != "" || src != "fallback" || !strings.Contains(err.Error(), "off the base host") {
+			t.Errorf("civitai.red base: %q %q %v; want no endpoint and an off-base-host error", ep, src, err)
+		}
+		// Disabled discovery on that base: the fallback alone is still refused.
+		r = resolver(t, srv.URL)
+		r.Disabled = true
+		if ep, _, err := r.ResolveCredentialed(ctx, URNAppSubmit, "https://civitai.red"); err == nil || ep != "" {
+			t.Errorf("disabled, civitai.red base: %q %v; want an error", ep, err)
+		}
+		// Control: on the production base the same fallback is returned.
+		if ep, src, err := r.ResolveCredentialed(ctx, URNAppSubmit, base); err != nil || ep != "https://civitai.com/api/v1/blocks" || src != "fallback" {
+			t.Errorf("disabled, prod base: %q %q %v; want the fallback", ep, src, err)
+		}
+	})
+}
+
+// TestValidateRejectsNonBaseEndpoints: an endpoint is a base the caller
+// appends a route or query to, so a root/empty path, any query and any
+// fragment are invalid — the URN falls back and nothing is cached for it.
+func TestValidateRejectsNonBaseEndpoints(t *testing.T) {
+	for ep, reason := range map[string]string{
+		"https://civitai.com":                    "no path",
+		"https://civitai.com/":                   "no path",
+		"https://civitai.com/api/v1/blocks?x=1":  "query",
+		"https://civitai.com/api/v1/blocks?":     "query",
+		"https://civitai.com/api/v1/blocks#frag": "fragment",
+		"https://civitai.com/api/v1/blocks#":     "fragment",
+	} {
+		t.Run(ep, func(t *testing.T) {
+			srv, _ := server(t, 200, snapshotBody(liveCatalog, ep), false)
+			r := resolver(t, srv.URL)
+			got, src, err := r.ResolveCredentialed(context.Background(), URNAppSubmit, "https://civitai.com")
+			if err != nil || got != "https://civitai.com/api/v1/blocks" || src != "fallback" {
+				t.Fatalf("%q %q %v; want the fallback", got, src, err)
+			}
+			res := r.Endpoint(context.Background(), ServiceSchema, URNAppSubmit, "fb")
+			if res.Source != SourceFallback || !strings.Contains(res.Reason, reason) {
+				t.Errorf("Endpoint: %+v; want a fallback naming %q", res, reason)
+			}
+			if e, ok := r.readCache().Entries[URNAppSubmit]; ok {
+				t.Errorf("an invalid endpoint was cached: %+v", e)
+			}
+			// Control: the snapshot's valid entity was cached and resolves.
+			if got, src, _ := r.Resolve(context.Background(), URNAppCatalog); got != liveCatalog || src != "cache" {
+				t.Errorf("control: %q %q", got, src)
+			}
+		})
+	}
+}
+
+// TestOffHostEntryDoesNotCostLaterProcessesASubscribe: a pinned lookup that
+// rejects an off-host entry still leaves the validated snapshot on disk, so the
+// next process reads it from the cache (pin re-checked) and does not subscribe.
+func TestOffHostEntryDoesNotCostLaterProcessesASubscribe(t *testing.T) {
+	srv, n := server(t, 200, snapshotBody(liveCatalog, liveSubmit), false)
+	r := resolver(t, srv.URL)
+	ctx := context.Background()
+	if _, src, _ := r.ResolveCredentialed(ctx, URNAppSubmit, "https://civitai.com"); src != "fallback" {
+		t.Fatalf("first: source %q, want fallback (off-host entry)", src)
+	}
+	r2 := New(r.CachePath)
+	r2.BaseURL = r.BaseURL
+	if ep, src, _ := r2.ResolveCredentialed(ctx, URNAppSubmit, "https://civitai.com"); ep != "https://civitai.com/api/v1/blocks" || src != "fallback" {
+		t.Errorf("next process: %q %q; want the fallback", ep, src)
+	}
+	if *n != 1 {
+		t.Errorf("requests = %d, want 1: the next process must read the cache, not subscribe", *n)
+	}
+}
+
+// TestOutageIsNotRetriedByLaterProcessesUntilTheMarkerExpires: a registry that
+// fails leaves an on-disk marker; a later process inside DefaultNegativeTTL
+// falls back without subscribing, and one after it asks again.
+func TestOutageIsNotRetriedByLaterProcessesUntilTheMarkerExpires(t *testing.T) {
+	srv, n := server(t, 503, "", false)
+	r := resolver(t, srv.URL)
+	t0 := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	r.Now = func() time.Time { return t0 }
+	ctx := context.Background()
+	if _, src, _ := r.ResolveCredentialed(ctx, URNAppSubmit, "https://civitai.com"); src != "fallback" || *n != 1 {
+		t.Fatalf("first: source %q requests %d", src, *n)
+	}
+	next := func(at time.Time) Resolution {
+		r2 := New(r.CachePath)
+		r2.BaseURL = r.BaseURL
+		r2.Now = func() time.Time { return at }
+		return r2.Endpoint(ctx, ServiceSchema, URNAppSubmit, "https://civitai.com/api/v1/blocks")
+	}
+	if res := next(t0.Add(4*time.Minute + 59*time.Second)); res.Source != SourceFallback || *n != 1 || !strings.Contains(res.Reason, "not asked again until") {
+		t.Errorf("inside the window: %+v requests=%d; want a fallback with no subscribe", res, *n)
+	}
+	if res := next(t0.Add(-time.Minute)); *n != 2 {
+		t.Errorf("a marker dated in the future must be ignored: %+v requests=%d", res, *n)
+	}
+	if res := next(t0.Add(5 * time.Minute)); *n != 3 {
+		t.Errorf("after the window: %+v requests=%d; want a fresh subscribe", res, *n)
+	}
+	// Another registry is not silenced by this one's marker. The read just
+	// above (at t0+5m) failed and re-marked at t0+5m, so at t0+6m a marker IS
+	// fresh: only its registry key can keep it from applying here.
+	r3 := New(r.CachePath)
+	r3.BaseURL = "http://127.0.0.1:1"
+	r3.Now = func() time.Time { return t0.Add(6 * time.Minute) }
+	if reason, ok := r.negativeCached(ServiceSchema, t0.Add(6*time.Minute)); !ok {
+		t.Fatalf("CONTROL: no fresh marker for the first registry at t0+6m (%q)", reason)
+	}
+	if res := r3.Endpoint(ctx, ServiceSchema, URNAppSubmit, "fb"); !strings.Contains(res.Reason, "unreachable") {
+		t.Errorf("another registry used this one's marker: %+v", res)
+	}
 }

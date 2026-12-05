@@ -124,9 +124,12 @@ func TestEndpointFallsBack(t *testing.T) {
 			if !strings.Contains(got.Reason, tc.reason) {
 				t.Errorf("reason %q does not name %q", got.Reason, tc.reason)
 			}
-			// A fallback is never cached.
-			if _, err := os.Stat(r.CachePath); !os.IsNotExist(err) {
-				t.Errorf("cache written on fallback (stat err %v)", err)
+			// A rejected or missing endpoint is never cached. (A successful
+			// subscribe still caches the snapshot's OTHER valid entities, and
+			// a failed read leaves a negative marker; neither is an entry for
+			// this URN.)
+			if e, ok := r.readCache().Entries[testURN]; ok {
+				t.Errorf("fallback cached an entry for %s: %+v", testURN, e)
 			}
 		})
 	}
