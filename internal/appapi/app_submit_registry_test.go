@@ -21,16 +21,7 @@ type fakeSubmitServices struct {
 	endpoint   string
 	resolved   []string
 	credBases  []string // baseURL of each ResolveCredentialed call
-	anonymous  int      // Resolve calls: the submit family must make none
 	failedOver []string
-}
-
-func (f *fakeSubmitServices) Resolve(_ context.Context, urn string) (string, string, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.resolved = append(f.resolved, urn)
-	f.anonymous++
-	return f.endpoint, "registry", nil
 }
 
 func (f *fakeSubmitServices) ResolveCredentialed(_ context.Context, urn, baseURL string) (string, string, error) {
@@ -161,87 +152,99 @@ func TestAppSubmitURLComposition(t *testing.T) {
 				t.Errorf("resolved %v, want the app-submit URN twice", rig.services.resolved)
 			}
 			// Every app-submit request carries a credential: both lookups are
-			// credentialed, pinned to the client's base, and none is anonymous.
-			if rig.services != nil && (rig.services.anonymous != 0 || strings.Join(rig.services.credBases, ",") != "https://civitai.com,https://civitai.com") {
-				t.Errorf("credentialed lookups %v, anonymous %d; want 2 pinned to https://civitai.com and 0 anonymous",
-					rig.services.credBases, rig.services.anonymous)
+			// credentialed and pinned to the client's base.
+			if rig.services != nil && strings.Join(rig.services.credBases, ",") != "https://civitai.com,https://civitai.com" {
+				t.Errorf("credentialed lookups %v; want 2 pinned to https://civitai.com", rig.services.credBases)
 			}
 		})
 	}
 }
 
-// TestSubmissionsFailOverOnDownEndpoint: the submissions GET (idempotent) at a
-// resolved endpoint that 5xxs, drops the connection, or cannot be dialled is
-// failed over and retried ONCE at the fixed URL.
-func TestSubmissionsFailOverOnDownEndpoint(t *testing.T) {
-	for _, mode := range []string{"500", "abort", "nodial"} {
-		t.Run(mode, func(t *testing.T) {
-			rig := newSubmitRig(t)
-			rig.movedDo = mode
-			c := rig.clientFor("https://"+movedSubmitHost+"/api/v1/blocks", "")
-			subs, err := c.ListSubmissions(context.Background(), "s")
-			if err != nil || len(subs) != 1 {
-				t.Fatalf("ListSubmissions: %v %v", subs, err)
-			}
-			got := rig.calls()
-			if last := got[len(got)-1]; last != "https://civitai.com/api/v1/blocks/submissions?blockId=s" {
-				t.Errorf("last request %q, want the fallback", last)
-			}
-			if len(rig.services.failedOver) != 1 {
-				t.Errorf("FailOver calls = %v, want 1", rig.services.failedOver)
-			}
-		})
-	}
-}
-
-// TestSubmitVersionReplaysOnlyWhenNothingWasSent: a submit is not idempotent.
-// A resolved endpoint that cannot be dialled (nothing sent) is replayed at the
-// fixed URL; one that answered 5xx or dropped after the body went out is failed
-// over but NOT replayed — the error is returned and no second upload is made.
-func TestSubmitVersionReplaysOnlyWhenNothingWasSent(t *testing.T) {
-	const fixed = "https://civitai.com/api/v1/blocks/submit-version"
+// TestSubmissionsFailOverOnlyOn5xx: the submissions GET (idempotent) at a
+// resolved endpoint that answers 500 is failed over and retried ONCE at the
+// fixed URL. A dropped connection or a failed dial is NOT failed over: under
+// the base-host pin the fallback is the same host and port, so the error is
+// returned and no request goes to the fixed URL.
+func TestSubmissionsFailOverOnlyOn5xx(t *testing.T) {
+	const fixed = "https://civitai.com/api/v1/blocks/submissions?blockId=s"
 	for _, tc := range []struct {
-		mode   string
-		replay bool
+		mode     string
+		failOver bool
 	}{
-		{"nodial", true},
-		{"500", false},
+		{"500", true},
 		{"abort", false},
+		{"nodial", false},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			rig := newSubmitRig(t)
 			rig.movedDo = tc.mode
 			c := rig.clientFor("https://"+movedSubmitHost+"/api/v1/blocks", "")
-			res, err := c.SubmitVersion(context.Background(), []byte("zip"), "s", "1.0.0", Provenance{})
+			subs, err := c.ListSubmissions(context.Background(), "s")
+			got := rig.calls()
+			if tc.failOver {
+				if err != nil || len(subs) != 1 {
+					t.Fatalf("ListSubmissions: %v %v", subs, err)
+				}
+				if last := got[len(got)-1]; last != fixed {
+					t.Errorf("last request %q, want the fallback", last)
+				}
+				if len(rig.services.failedOver) != 1 {
+					t.Errorf("FailOver calls = %v, want 1", rig.services.failedOver)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("a failure with no HTTP answer was swallowed")
+			}
+			for _, u := range got {
+				if u == fixed {
+					t.Errorf("retried at the fixed URL: %q", got)
+				}
+			}
+			if len(rig.services.failedOver) != 0 {
+				t.Errorf("FailOver calls = %v, want 0", rig.services.failedOver)
+			}
+		})
+	}
+}
+
+// TestSubmitVersionIsNeverReplayed: a submit is not idempotent. Whatever the
+// resolved endpoint does — 500, drop after the body went out, or fail to dial —
+// no second upload is made at the fixed URL. Only the 5xx is failed over.
+func TestSubmitVersionIsNeverReplayed(t *testing.T) {
+	const fixed = "https://civitai.com/api/v1/blocks/submit-version"
+	for _, tc := range []struct {
+		mode        string
+		wantUploads int // uploads that reached the server
+		failOver    int
+	}{
+		{"500", 1, 1},
+		{"abort", 1, 0},
+		{"nodial", 0, 0},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			rig := newSubmitRig(t)
+			rig.movedDo = tc.mode
+			c := rig.clientFor("https://"+movedSubmitHost+"/api/v1/blocks", "")
+			_, err := c.SubmitVersion(context.Background(), []byte("zip"), "s", "1.0.0", Provenance{})
 			got := rig.calls()
 			uploads := 0
 			for _, u := range got {
+				if u == fixed {
+					t.Errorf("the submit was replayed at the fixed URL: %q", got)
+				}
 				if strings.HasSuffix(u, "/submit-version") {
 					uploads++
 				}
 			}
-			if len(rig.services.failedOver) != 1 {
-				t.Errorf("FailOver calls = %v, want 1", rig.services.failedOver)
+			if uploads != tc.wantUploads {
+				t.Errorf("uploads = %d (%q), want %d", uploads, got, tc.wantUploads)
 			}
-			if tc.replay {
-				if err != nil || res == nil || res.PublishRequestID != "pr_1" {
-					t.Fatalf("SubmitVersion: %+v %v", res, err)
-				}
-				if uploads != 1 || got[len(got)-1] != fixed {
-					t.Errorf("requests %q, want exactly one upload, at %s", got, fixed)
-				}
-				return
+			if len(rig.services.failedOver) != tc.failOver {
+				t.Errorf("FailOver calls = %v, want %d", rig.services.failedOver, tc.failOver)
 			}
-			for _, u := range got {
-				if u == fixed {
-					t.Errorf("a submit that may have landed was replayed at the fixed URL: %q", got)
-				}
-			}
-			if uploads != 1 {
-				t.Errorf("uploads = %d (%q), want 1", uploads, got)
-			}
-			if tc.mode == "500" && err == nil {
-				t.Error("a 5xx submit was reported as success")
+			if err == nil {
+				t.Error("a failed submit was reported as success")
 			}
 		})
 	}

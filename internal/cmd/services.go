@@ -42,11 +42,7 @@ func servicesFor(baseURL string) civitai.ServiceResolver {
 	if strings.TrimRight(baseURL, "/") != config.DefaultBaseURL {
 		return nil
 	}
-	r := newServiceResolver()
-	if r == nil {
-		return nil
-	}
-	return r
+	return newServiceResolver()
 }
 
 // newAppAPIClient is appapi.NewWithSource over cfg's base and credential, with

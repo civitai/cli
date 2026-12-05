@@ -1473,18 +1473,19 @@ civitai app search panorama --verbose   # stderr: which endpoint, and from where
   `https://civitai.com/api/v1/apps`), and `app submit` / `app status` reach
   `submit-version` and `submissions` under the `service/app-submit@1` endpoint
   (fallback `https://civitai.com/api/v1/blocks`); with today's registry both
-  compose to exactly the URLs the CLI used before. A catalog or submissions
-  request whose discovered endpoint gives no HTTP answer or a 5xx is retried
-  once at the fallback. A submit upload is retried there only when nothing was
-  sent (the endpoint could not be reached); after a 5xx it is not replayed,
-  because the submission may already exist. Discovery is used only on the
-  default base: with `CIVITAI_BASE_URL` (or `CIVITAI_SUBMIT_PATH`) set, every
-  route stays on that base as before. `app withdraw` and `app dev-token` are not
-  advertised by the registry and are not discovered. A request that carries
-  your credential (every app-submit request, and the catalog when you are
-  logged in) follows a discovered endpoint only if its host is exactly the
-  CLI's base host (`civitai.com`); any other host falls back. Anonymous
-  requests (`app search`) accept any `https` host on `civitai.com`.
+  compose to exactly the URLs the CLI used before. Both carry your credential,
+  so a discovered endpoint is followed only if its host is exactly the CLI's
+  base host (`civitai.com`); any other host falls back. (`app search` sends no
+  credential and accepts any `https` host on `civitai.com`.) A catalog or
+  submissions request whose discovered endpoint answers a 5xx is retried once
+  at the fallback, and the rest of the run uses it; no HTTP answer is returned
+  as an error, since the fallback is the same host. A submit upload is never
+  retried: after a 5xx the endpoint is dropped for the rest of the run, but the
+  upload is not repeated, because the submission may already exist. Discovery
+  is used only on the default base: with `CIVITAI_BASE_URL` (or
+  `CIVITAI_SUBMIT_PATH`) set, every route stays on that base as before.
+  `app withdraw` and `app dev-token` are not advertised by the registry and are
+  not discovered.
 
 ## App metrics
 

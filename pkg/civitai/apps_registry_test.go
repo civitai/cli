@@ -19,14 +19,7 @@ type fakeServices struct {
 	err              error
 	resolved         []string
 	credBases        []string // baseURL of each ResolveCredentialed call
-	anonymous        int      // Resolve calls
 	failedOver       []string
-}
-
-func (f *fakeServices) Resolve(_ context.Context, urn string) (string, string, error) {
-	f.resolved = append(f.resolved, urn)
-	f.anonymous++
-	return f.endpoint, f.source, f.err
 }
 
 func (f *fakeServices) ResolveCredentialed(_ context.Context, urn, baseURL string) (string, string, error) {
@@ -134,9 +127,10 @@ func TestCatalogURLComposition(t *testing.T) {
 	}
 }
 
-// TestCatalogFailsOverOnDownEndpoint: a resolved endpoint with no HTTP answer
-// or a 5xx is failed over and the request retried ONCE at BaseURL; a 4xx is
-// the catalog's answer and is not.
+// TestCatalogFailsOverOnDownEndpoint: a resolved endpoint answering a 5xx is
+// failed over and the request retried ONCE at BaseURL. No HTTP answer is not
+// failed over (under the base-host pin the fallback is the same host), and a
+// 4xx is the catalog's answer.
 func TestCatalogFailsOverOnDownEndpoint(t *testing.T) {
 	const moved = "catalog-5d1e.civitai.com"
 	for _, tc := range []struct {
@@ -146,7 +140,7 @@ func TestCatalogFailsOverOnDownEndpoint(t *testing.T) {
 	}{
 		{"500", 500, true},
 		{"503 after retries", 503, true},
-		{"no HTTP answer", failTransport, true},
+		{"no HTTP answer", failTransport, false},
 		{"404 is an answer", 404, false},
 		{"400 is an answer", 400, false},
 	} {
@@ -169,10 +163,10 @@ func TestCatalogFailsOverOnDownEndpoint(t *testing.T) {
 				return
 			}
 			if err == nil {
-				t.Fatal("a 4xx was not returned")
+				t.Fatal("the failure was not returned")
 			}
 			if len(svc.failedOver) != 0 || strings.Contains(strings.Join(rt.urls, " "), "https://civitai.com/") {
-				t.Errorf("a 4xx failed over: urls=%v failOver=%v", rt.urls, svc.failedOver)
+				t.Errorf("a non-5xx failed over: urls=%v failOver=%v", rt.urls, svc.failedOver)
 			}
 		})
 	}
@@ -192,29 +186,19 @@ func TestCatalogFallbackEndpointIsNotRetried(t *testing.T) {
 	}
 }
 
-// TestCatalogResolvesCredentialedOnlyWithACredential: a catalog read carrying a
-// token resolves through ResolveCredentialed pinned to BaseURL; an anonymous
-// read uses the wider Resolve.
-func TestCatalogResolvesCredentialedOnlyWithACredential(t *testing.T) {
-	for _, tc := range []struct {
-		token     string
-		wantCred  bool
-		wantBases string
-	}{
-		{"tok", true, "https://civitai.com"},
-		{"", false, ""},
-	} {
+// TestCatalogAlwaysResolvesCredentialed: every catalog lookup is credentialed
+// and pinned to BaseURL — with a token and, since the anonymous branch is gone,
+// without one too.
+func TestCatalogAlwaysResolvesCredentialed(t *testing.T) {
+	for _, token := range []string{"tok", ""} {
 		svc := &fakeServices{endpoint: "https://civitai.com/api/v1/apps", source: "registry"}
 		rt := &recordingRT{body: catalogDetailBody}
-		c := catalogClientWithToken(t, "https://civitai.com", tc.token, svc, rt)
+		c := catalogClientWithToken(t, "https://civitai.com", token, svc, rt)
 		if _, _, err := c.GetApp(context.Background(), "my-app"); err != nil {
-			t.Fatalf("token %q: %v", tc.token, err)
+			t.Fatalf("token %q: %v", token, err)
 		}
-		if got := len(svc.credBases) == 1; got != tc.wantCred || strings.Join(svc.credBases, ",") != tc.wantBases {
-			t.Errorf("token %q: credentialed calls %v, want %q", tc.token, svc.credBases, tc.wantBases)
-		}
-		if wantAnon := !tc.wantCred; (svc.anonymous == 1) != wantAnon {
-			t.Errorf("token %q: anonymous Resolve calls = %d", tc.token, svc.anonymous)
+		if strings.Join(svc.credBases, ",") != "https://civitai.com" {
+			t.Errorf("token %q: credentialed lookups %v, want one pinned to https://civitai.com", token, svc.credBases)
 		}
 	}
 }

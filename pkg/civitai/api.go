@@ -87,13 +87,12 @@ type Client struct {
 
 // ServiceResolver resolves a registry service URN to its endpoint (an absolute
 // URL). A resolver must never fail a request: on any discovery failure it
-// returns the service's fixed fallback. ResolveCredentialed is for a request
-// that carries the user's credential: it accepts only an endpoint on EXACTLY
-// baseURL's host. FailOver is called when the endpoint it returned gave no HTTP
-// answer or a 5xx; the request is then retried once at the client's own
-// BaseURL-relative URL.
+// returns the service's fixed fallback. Every request resolved through it
+// carries the user's credential, so ResolveCredentialed accepts only an
+// endpoint on EXACTLY baseURL's host. FailOver is called when the endpoint it
+// returned answered a 5xx; an idempotent request is then retried once at the
+// client's own BaseURL-relative URL.
 type ServiceResolver interface {
-	Resolve(ctx context.Context, urn string) (endpoint, source string, err error)
 	ResolveCredentialed(ctx context.Context, urn, baseURL string) (endpoint, source string, err error)
 	FailOver(urn string)
 }

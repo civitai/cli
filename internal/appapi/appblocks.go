@@ -680,13 +680,11 @@ func (c *Client) appSubmitBase(ctx context.Context) (base string, resolved bool)
 }
 
 // appSubmitDown reports whether a request's outcome says the app-submit
-// endpoint itself is failing: a 5xx, or a transport error (no HTTP answer). A
-// token or filesystem error is neither, and a 4xx is the service's answer.
+// endpoint itself is failing: it answered a 5xx. A transport error is not
+// failed over — under the base-host pin the fallback is the same host and port,
+// so a retry there is only a second dial — and a 4xx is the service's answer.
 func appSubmitDown(status int, err error) bool {
-	if err != nil {
-		return civitai.IsTransportError(err)
-	}
-	return status >= 500
+	return err == nil && status >= 500
 }
 
 // submitTimeout governs the submit-version upload specifically. A submit
@@ -1222,21 +1220,14 @@ func (c *Client) SubmitVersion(ctx context.Context, zipBytes []byte, slug, versi
 		return req, nil
 	}
 	status, raw, err := c.authedDoWith(ctx, c.submitClient(), build)
-	// 🔴 A SUBMIT IS NOT IDEMPOTENT, so a resolved endpoint that failed is
-	// replayed at the fixed URL ONLY when no byte of the request left this
-	// machine (a dial failure: nothing reached any server). A 5xx — or a
-	// failure after the body went out — may have created the submission, so it
-	// is NOT replayed: the endpoint is failed over (cache dropped, the rest of
-	// this run uses the fallback) and the error is returned as it always was.
-	if resolved {
-		switch {
-		case err != nil && !sent.Load() && civitai.IsTransportError(err):
-			c.Services.FailOver(AppSubmitURN)
-			target = fixed
-			status, raw, err = c.authedDoWith(ctx, c.submitClient(), build)
-		case appSubmitDown(status, err) && !isTimeoutErr(err):
-			c.Services.FailOver(AppSubmitURN)
-		}
+	// 🔴 A SUBMIT IS NOT IDEMPOTENT, so it is NEVER replayed at the fixed URL.
+	// A resolved endpoint that answered 5xx is failed over (cache dropped, the
+	// rest of this run uses the fallback) and the error is returned as it
+	// always was. A transport failure is not failed over: under the base-host
+	// pin (ResolveCredentialed) the fallback is the same host and port, so a
+	// second attempt there would only be a second dial of the same POST.
+	if resolved && appSubmitDown(status, err) {
+		c.Services.FailOver(AppSubmitURN)
 	}
 	if err != nil {
 		if isTimeoutErr(err) {
@@ -1662,8 +1653,8 @@ func (c *Client) submissionsURL(base, id, blockID string) string {
 }
 
 // submissionsGet GETs the submissions route with the given selectors at the
-// app-submit base. A resolved base that gives no HTTP answer or a 5xx is failed
-// over and the GET (idempotent) is retried ONCE at BaseURL.
+// app-submit base. A resolved base that answers a 5xx is failed over and the
+// GET (idempotent) is retried ONCE at BaseURL.
 func (c *Client) submissionsGet(ctx context.Context, id, blockID string) (int, []byte, error) {
 	get := func(base string) (int, []byte, error) {
 		return c.authedDo(ctx, func() (*http.Request, error) {

@@ -275,7 +275,7 @@ func TestForgetDropsOnlyThatURN(t *testing.T) {
 	srv, n := server(t, 200, upsert(testURN, liveEndpoint)+liveEvent, false)
 	r := resolver(t, srv.URL)
 	now := time.Now()
-	r.store("urn:other", "https://other.civitai.com/x", now)
+	r.storeSnapshot(map[string]entState{"urn:other": {endpoint: "https://other.civitai.com/x", schemaOK: true}}, now)
 	if got := r.Endpoint(context.Background(), ServiceSchema, testURN, testFallback); got.Source != SourceRegistry {
 		t.Fatalf("first: %+v", got)
 	}

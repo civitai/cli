@@ -17,8 +17,8 @@ const AppCatalogURN = "urn:apps.civitai.com:service/app-catalog@1"
 
 // getCatalogInto is getInto for the app catalog: sub ("" or "/{slug}") is
 // appended to the catalog endpoint, which Services resolves when set and is
-// BaseURL + AppCatalogPath otherwise. A resolved endpoint that gives no HTTP
-// answer or a 5xx (after getWithRetry's own retries) is failed over: the
+// BaseURL + AppCatalogPath otherwise. A resolved endpoint that answers a 5xx
+// (after getWithRetry's own retries) is failed over: the
 // resolver drops it and the request is retried ONCE at BaseURL +
 // AppCatalogPath. A 4xx is the catalog's real answer and is returned as is.
 // Status classification, the retry/backoff and the 2xx decode are getInto's
@@ -27,16 +27,9 @@ func (c *Client) getCatalogInto(ctx context.Context, sub string, q url.Values, o
 	fixed := c.BaseURL + AppCatalogPath
 	endpoint := fixed
 	if c.Services != nil {
-		// A credential attached to the request (or one that could not be read,
-		// which the request itself will then fail on) pins the endpoint to
-		// BaseURL's host; an anonymous read takes any allowed host.
-		resolve := c.Services.Resolve
-		if tok, terr := c.token(ctx); terr != nil || tok != "" {
-			resolve = func(ctx context.Context, urn string) (string, string, error) {
-				return c.Services.ResolveCredentialed(ctx, urn, c.BaseURL)
-			}
-		}
-		if ep, _, err := resolve(ctx, AppCatalogURN); err == nil && ep != "" {
+		// Every CLI catalog read is login-gated, so the endpoint is always
+		// resolved credentialed: pinned to BaseURL's host.
+		if ep, _, err := c.Services.ResolveCredentialed(ctx, AppCatalogURN, c.BaseURL); err == nil && ep != "" {
 			endpoint = strings.TrimRight(ep, "/")
 		}
 	}
@@ -55,24 +48,13 @@ func (c *Client) getCatalogInto(ctx context.Context, sub string, q url.Values, o
 	return decodeBody(path, status, raw, out)
 }
 
-// token is the credential a request would carry: "" when there is no token
-// source or it yields none (an anonymous read).
-func (c *Client) token(ctx context.Context) (string, error) {
-	if c.Tokens == nil {
-		return "", nil
-	}
-	return c.Tokens.Token(ctx)
-}
-
 // endpointDown reports whether a request's outcome says the endpoint itself is
-// failing — a 5xx (getWithRetry reports an exhausted 502/503/504 as that
-// status WITH an error) or a transport error (no HTTP answer) — as opposed to
-// the service answering. A token or filesystem error is neither.
-func endpointDown(status int, err error) bool {
-	if status >= 500 {
-		return true
-	}
-	return err != nil && IsTransportError(err)
+// failing: it answered a 5xx (getWithRetry reports an exhausted 502/503/504 as
+// that status WITH an error). A transport error is not failed over — under the
+// base-host pin the fallback is the same host and port, so a retry there is
+// only a second dial — and a 4xx is the service's answer.
+func endpointDown(status int, _ error) bool {
+	return status >= 500
 }
 
 // The App Store discovery read surface — GET /api/v1/apps (list) and

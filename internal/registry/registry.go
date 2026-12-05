@@ -553,20 +553,6 @@ func (r *Resolver) cached(urn string, now time.Time) (string, bool) {
 	return e.Endpoint, true
 }
 
-// store caches the entry. A failed write is ignored: the next run asks the
-// registry again.
-func (r *Resolver) store(urn, endpoint string, now time.Time) {
-	if r.CachePath == "" {
-		return
-	}
-	c := r.readCache()
-	if c.Entries == nil {
-		c.Entries = map[string]cacheEntry{}
-	}
-	c.Entries[urn] = cacheEntry{Endpoint: endpoint, Registry: r.BaseURL, FetchedAt: now}
-	r.writeCache(c)
-}
-
 // storeSnapshot caches every entity of snap that is usable (carries the
 // schema, has an endpoint, passes validate) under one fetched_at, so one
 // subscribe serves every service the CLI resolves until the TTL.
