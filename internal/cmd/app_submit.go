@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/civitai/cli/internal/appapi"
-	"github.com/civitai/cli/internal/auth"
 	"github.com/civitai/cli/internal/config"
 	"github.com/civitai/cli/internal/credscan"
 	"github.com/civitai/cli/internal/manifest"
@@ -596,7 +595,7 @@ Defaults to the current directory.`,
 			var prov appapi.Provenance
 			var client *appapi.Client
 			if canUpload {
-				client = appapi.NewWithSource(cfg.BaseURL(), auth.New(cfg), submitPath)
+				client = newAppAPIClient(cfg, submitPath)
 				// The body ceiling is a vendored framework default, not a probe of the
 				// server; this is the way out when it goes stale. See the field's doc
 				// comment and claudedocs/decisions/31.

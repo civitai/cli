@@ -3,7 +3,59 @@ package civitai
 import (
 	"context"
 	"net/url"
+	"strings"
 )
+
+// AppCatalogPath is the app catalog's route under BaseURL.
+const AppCatalogPath = "/api/v1/apps"
+
+// AppCatalogURN is the app catalog as the public registry advertises it. Its
+// endpoint is the list route itself (GET {endpoint} lists, GET
+// {endpoint}/{slug} is one app), so it composes exactly as BaseURL +
+// AppCatalogPath does: https://civitai.com/api/v1/apps in production.
+const AppCatalogURN = "urn:apps.civitai.com:service/app-catalog@1"
+
+// getCatalogInto is getInto for the app catalog: sub ("" or "/{slug}") is
+// appended to the catalog endpoint, which Services resolves when set and is
+// BaseURL + AppCatalogPath otherwise. A resolved endpoint that gives no HTTP
+// answer or a 5xx (after getWithRetry's own retries) is failed over: the
+// resolver drops it and the request is retried ONCE at BaseURL +
+// AppCatalogPath. A 4xx is the catalog's real answer and is returned as is.
+// Status classification, the retry/backoff and the 2xx decode are getInto's
+// own (getRawAt, readError, decodeBody), so the two cannot answer differently.
+func (c *Client) getCatalogInto(ctx context.Context, sub string, q url.Values, out any) ([]byte, error) {
+	fixed := c.BaseURL + AppCatalogPath
+	endpoint := fixed
+	if c.Services != nil {
+		if ep, _, err := c.Services.Resolve(ctx, AppCatalogURN); err == nil && ep != "" {
+			endpoint = strings.TrimRight(ep, "/")
+		}
+	}
+	path := AppCatalogPath + sub
+	status, raw, err := c.getRawAt(ctx, endpoint+sub, path, q)
+	if endpoint != fixed && endpointDown(status, err) {
+		c.Services.FailOver(AppCatalogURN)
+		status, raw, err = c.getRawAt(ctx, fixed+sub, path, q)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if status < 200 || status >= 300 {
+		return nil, readError(status, raw)
+	}
+	return decodeBody(path, status, raw, out)
+}
+
+// endpointDown reports whether a request's outcome says the endpoint itself is
+// failing — a 5xx (getWithRetry reports an exhausted 502/503/504 as that
+// status WITH an error) or a transport error (no HTTP answer) — as opposed to
+// the service answering. A token or filesystem error is neither.
+func endpointDown(status int, err error) bool {
+	if status >= 500 {
+		return true
+	}
+	return err != nil && IsTransportError(err)
+}
 
 // The App Store discovery read surface — GET /api/v1/apps (list) and
 // GET /api/v1/apps/{slug} (detail). These back `civitai app list` / `app view`.
@@ -101,7 +153,7 @@ type AppSearchResult struct {
 // calls directly; it is not part of this SDK.
 func (c *Client) SearchApps(ctx context.Context, q url.Values) (*AppSearchResult, error) {
 	var res AppSearchResult
-	raw, err := c.getInto(ctx, "/api/v1/apps", q, &res)
+	raw, err := c.getCatalogInto(ctx, "", q, &res)
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +213,7 @@ type AppDetail struct {
 // no empty-search faking is needed.
 func (c *Client) GetApp(ctx context.Context, slug string) (*AppDetail, []byte, error) {
 	var d AppDetail
-	raw, err := c.getInto(ctx, "/api/v1/apps/"+url.PathEscape(slug), nil, &d)
+	raw, err := c.getCatalogInto(ctx, "/"+url.PathEscape(slug), nil, &d)
 	if err != nil {
 		return nil, nil, err
 	}

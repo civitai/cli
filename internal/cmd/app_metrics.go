@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/civitai/cli/internal/appapi"
-	"github.com/civitai/cli/internal/auth"
 	"github.com/civitai/cli/internal/config"
 	"github.com/civitai/cli/internal/ui"
 	"github.com/civitai/cli/pkg/civitai"
@@ -135,7 +134,7 @@ engagement section — that is expected, not a bug.`,
 					appMetricsCredentialRoute))
 			}
 
-			client := appapi.NewWithSource(cfg.BaseURL(), auth.New(cfg), "")
+			client := newAppAPIClient(cfg, "")
 			deps := appMetricsDeps{
 				listSubmissions: client.ListSubmissions,
 				getAnalytics:    client.GetMyAppAnalytics,

@@ -41,8 +41,10 @@ func server(t *testing.T, status int, body string, hold bool) (*httptest.Server,
 		if got := r.URL.Query().Get("schema"); got != ServiceSchema {
 			t.Errorf("schema = %q", got)
 		}
-		if got := r.URL.Query().Get("urn"); got != testURN {
-			t.Errorf("urn = %q", got)
+		// One subscribe serves every URN: the whole schema is read, so the
+		// request names no urn.
+		if r.URL.Query().Has("urn") {
+			t.Errorf("urn = %q, want no urn filter", r.URL.Query().Get("urn"))
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(status)

@@ -197,17 +197,16 @@ func (r Rollout) Enrolled() *bool {
 // only add a 422/404 arm that answers the same question less clearly. The 200
 // body is discarded unread.
 func (c *Client) CheckAppBlocksRollout(ctx context.Context) Rollout {
-	build := func() (*http.Request, error) {
-		// 🔴 THROUGH THE GATEWAY, NOT `c.BaseURL+SubmissionsPath`. The first
-		// version of this function built the URL itself and
-		// TestSubmissionsRouteHasOneGateway caught it: deriving the route's
-		// accessor set as "the funcs that reach submissionsURL" is only sound
-		// while that is the ONE way to the route, so a func assembling the URL
-		// by hand is an accessor no derivation can see. Both empty arguments are
-		// the point — see the no-selector note above.
-		return http.NewRequestWithContext(ctx, http.MethodGet, c.submissionsURL("", ""), nil)
-	}
-	status, raw, err := c.authedDo(ctx, build)
+	// 🔴 THROUGH THE GATEWAY, NOT `c.BaseURL+SubmissionsPath`. The first
+	// version of this function built the URL itself and
+	// TestSubmissionsRouteHasOneGateway caught it: deriving the route's
+	// accessor set as "the funcs that reach submissionsURL" is only sound
+	// while that is the ONE way to the route, so a func assembling the URL
+	// by hand is an accessor no derivation can see. submissionsGet is that
+	// gateway plus the registry's app-submit endpoint and its fail-over, so the
+	// probe reads the same endpoint the commands it vouches for use. Both empty
+	// arguments are the point — see the no-selector note above.
+	status, raw, err := c.submissionsGet(ctx, "", "")
 	if err != nil {
 		// 🔴 authedDo's error is TWO different things and they must not share a
 		// branch. A transport failure means the host never answered; a

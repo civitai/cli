@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	"github.com/civitai/cli/internal/appapi"
-	"github.com/civitai/cli/internal/auth"
 	"github.com/civitai/cli/internal/config"
 	"github.com/civitai/cli/internal/ui"
 	"github.com/civitai/cli/pkg/civitai"
@@ -251,7 +250,7 @@ without platform updates prints nothing.`,
 				return civitai.Tag(civitai.ErrUnauthorized, fmt.Errorf("no token configured — run `civitai login` (or set CIVITAI_TOKEN)"))
 			}
 
-			client := appapi.NewWithSource(cfg.BaseURL(), auth.New(cfg), "")
+			client := newAppAPIClient(cfg, "")
 			return runAppPull(cmd, client.GetForgejoCloneInfo, client.ListSubmissions, client, app, args)
 		},
 	}

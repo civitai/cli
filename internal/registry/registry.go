@@ -4,8 +4,10 @@
 //
 // It is deliberately a small, bounded, read-only consumer:
 //
-//   - One `GET /subscribe?schema=…&urn=…` over SSE, read up to the snapshot's
-//     `live` event, then closed. It never stays subscribed.
+//   - One `GET /subscribe?schema=…` over SSE, read up to the snapshot's `live`
+//     event, then closed. It never stays subscribed. The subscribe is for the
+//     whole schema, not one URN, so one read serves every service the CLI
+//     resolves: each valid entity of the snapshot is cached together.
 //   - The whole exchange is bounded by Resolver.Timeout and a byte cap.
 //   - An endpoint is only ever taken from the registry if it is https and on an
 //     allowed host suffix (civitai.com). A registry relay could be compromised,
@@ -15,6 +17,10 @@
 //     fallback URL. Discovery failing never fails the command.
 //   - A validated answer is cached on disk (path supplied by the caller) with a
 //     TTL, keyed by URN, so a normal invocation makes no registry request.
+//   - A registry that failed is not asked again by the same Resolver (one
+//     bounded wait per process, not one per call), and a service endpoint the
+//     caller saw fail is pinned to its fallback for the rest of the process
+//     (FailOver).
 //
 // It does NOT import internal/config: the cache path is the caller's choice, so
 // this package's tests cannot reach the developer's real config directory.
@@ -32,6 +38,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -48,6 +55,29 @@ const EnvDisable = "CIVITAI_NO_REGISTRY"
 
 // ServiceSchema is the schema the apps platform advertises its services under.
 const ServiceSchema = "urn:schema:apps.civitai.com:service@v1"
+
+// The services the CLI resolves, as the registry advertises them.
+const (
+	URNAppSearch  = "urn:apps.civitai.com:service/app-search@1"
+	URNAppCatalog = "urn:apps.civitai.com:service/app-catalog@1"
+	URNAppSubmit  = "urn:apps.civitai.com:service/app-submit@1"
+)
+
+// fallbacks is the fixed endpoint of each service Resolve knows, used whenever
+// discovery does not produce a valid one. Each is the URL the CLI hard-coded
+// before it read the registry; a test pins every one as a literal.
+var fallbacks = map[string]string{
+	URNAppSearch:  "https://apps.civitai.com/search",
+	URNAppCatalog: "https://civitai.com/api/v1/apps",
+	URNAppSubmit:  "https://civitai.com/api/v1/blocks",
+}
+
+// Fallback returns urn's fixed fallback endpoint, and false for a URN this
+// package has none for.
+func Fallback(urn string) (string, bool) {
+	fb, ok := fallbacks[urn]
+	return fb, ok
+}
 
 // DefaultTimeout bounds the whole registry exchange.
 const DefaultTimeout = 3 * time.Second
@@ -92,6 +122,27 @@ type Resolver struct {
 	AllowedHostSuffixes []string
 	Disabled            bool
 	Now                 func() time.Time
+
+	// In-process state, guarded by mu. snap is the last snapshot read (any
+	// outcome for the URN asked), so a URN the disk cache does not hold does
+	// not cost a second subscribe; failKey/failErr remember a registry that
+	// could not be read, so it costs at most one bounded wait per Resolver
+	// (per schema and registry URL); down holds the
+	// URNs FailOver pinned to their fallback.
+	mu      sync.Mutex
+	snap    map[string]entState
+	snapKey string
+	snapAt  time.Time
+	stored  bool // snap has been written to the disk cache
+	failKey string
+	failErr error
+	down    map[string]bool
+}
+
+// entState is one URN's state in a snapshot.
+type entState struct {
+	endpoint string
+	schemaOK bool
 }
 
 // New builds a Resolver with the defaults, applying the EnvBaseURL and
@@ -158,19 +209,93 @@ func (r *Resolver) Endpoint(ctx context.Context, schema, urn, fallback string) R
 	if r.Disabled {
 		return fb("discovery disabled by " + EnvDisable)
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.down[urn] {
+		return fb("its endpoint failed earlier in this run")
+	}
 	now := r.now()
 	if ep, ok := r.cached(urn, now); ok {
 		return Resolution{URL: ep, Source: SourceCache}
 	}
-	ep, err := r.fetch(ctx, schema, urn)
+	key := schema + "|" + r.BaseURL
+	snap := r.snap
+	if r.snapKey != key || r.snap == nil || r.snapAt.IsZero() || now.Sub(r.snapAt) < 0 || now.Sub(r.snapAt) >= r.ttl() {
+		if r.failKey == key && r.failErr != nil {
+			return fb(r.failErr.Error())
+		}
+		var err error
+		snap, err = r.fetch(ctx, schema)
+		if err != nil {
+			r.failKey, r.failErr = key, err
+			return fb(err.Error())
+		}
+		r.snap, r.snapKey, r.snapAt, r.stored = snap, key, now, false
+	}
+	ep, err := lookup(snap, schema, urn)
 	if err != nil {
 		return fb(err.Error())
 	}
 	if err := r.validate(ep); err != nil {
 		return fb(err.Error())
 	}
-	r.store(urn, ep, now)
+	// The snapshot is written once, by the first lookup it answers: a run
+	// that only ever falls back writes no cache.
+	if !r.stored {
+		r.storeSnapshot(snap, r.snapAt)
+		r.stored = true
+	}
 	return Resolution{URL: ep, Source: SourceRegistry}
+}
+
+// Resolve returns urn's endpoint under ServiceSchema and where it came from
+// (SourceRegistry, SourceCache or SourceFallback, as a string). Discovery never
+// fails it: a URN with a fixed fallback (Fallback) always resolves, to that
+// fallback when the registry gives nothing usable. The error is only for a URN
+// this package has no fallback for and the registry did not answer.
+func (r *Resolver) Resolve(ctx context.Context, urn string) (endpoint, source string, err error) {
+	fallback, known := Fallback(urn)
+	res := r.Endpoint(ctx, ServiceSchema, urn, fallback)
+	if res.Source == SourceFallback && !known {
+		return "", string(SourceFallback), fmt.Errorf("no endpoint for %s: %s", urn, res.Reason)
+	}
+	return res.URL, string(res.Source), nil
+}
+
+// FailOver is what a caller does when the endpoint Resolve gave it failed — no
+// HTTP answer, or a 5xx: urn's cache entry is dropped (so the next run asks the
+// registry again) and urn is pinned to its fallback for the rest of this
+// Resolver's life. The caller retries its request once at the fallback.
+func (r *Resolver) FailOver(urn string) {
+	r.Forget(urn)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.down == nil {
+		r.down = map[string]bool{}
+	}
+	r.down[urn] = true
+}
+
+func (r *Resolver) ttl() time.Duration {
+	if r.TTL > 0 {
+		return r.TTL
+	}
+	return DefaultTTL
+}
+
+// lookup reads urn's endpoint out of a snapshot.
+func lookup(snap map[string]entState, schema, urn string) (string, error) {
+	e, ok := snap[urn]
+	if !ok {
+		return "", fmt.Errorf("registry does not advertise %s", urn)
+	}
+	if !e.schemaOK {
+		return "", fmt.Errorf("registry entity %s does not carry schema %s", urn, schema)
+	}
+	if e.endpoint == "" {
+		return "", fmt.Errorf("registry entity %s has no endpoint", urn)
+	}
+	return e.endpoint, nil
 }
 
 func (r *Resolver) now() time.Time {
@@ -215,10 +340,10 @@ type sseEntity struct {
 	} `json:"body"`
 }
 
-// fetch subscribes, reads the snapshot up to `live`, and returns the target's
-// endpoint. Upserts and deletes for the URN are applied in order, so a delete
-// after an upsert leaves it missing.
-func (r *Resolver) fetch(ctx context.Context, schema, urn string) (string, error) {
+// fetch subscribes to schema, reads the snapshot up to `live`, and returns
+// every entity in it. Upserts and deletes are applied in order, so a delete
+// after an upsert leaves that URN missing.
+func (r *Resolver) fetch(ctx context.Context, schema string) (map[string]entState, error) {
 	timeout := r.Timeout
 	if timeout <= 0 {
 		timeout = DefaultTimeout
@@ -228,16 +353,15 @@ func (r *Resolver) fetch(ctx context.Context, schema, urn string) (string, error
 
 	base, err := url.Parse(strings.TrimRight(r.BaseURL, "/") + "/subscribe")
 	if err != nil {
-		return "", fmt.Errorf("registry URL %q does not parse: %v", r.BaseURL, err)
+		return nil, fmt.Errorf("registry URL %q does not parse: %v", r.BaseURL, err)
 	}
 	q := url.Values{}
 	q.Set("schema", schema)
-	q.Set("urn", urn)
 	base.RawQuery = q.Encode()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base.String(), nil)
 	if err != nil {
-		return "", fmt.Errorf("registry request: %v", err)
+		return nil, fmt.Errorf("registry request: %v", err)
 	}
 	req.Header.Set("Accept", "text/event-stream")
 	client := r.HTTPClient
@@ -247,20 +371,19 @@ func (r *Resolver) fetch(ctx context.Context, schema, urn string) (string, error
 	resp, err := client.Do(req)
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return "", fmt.Errorf("registry timed out after %s", timeout)
+			return nil, fmt.Errorf("registry timed out after %s", timeout)
 		}
-		return "", fmt.Errorf("registry unreachable: %v", err)
+		return nil, fmt.Errorf("registry unreachable: %v", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("registry answered HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("registry answered HTTP %d", resp.StatusCode)
 	}
 
 	var (
-		endpoint string
-		found    bool
-		event    string
-		data     []string
+		snap  = map[string]entState{}
+		event string
+		data  []string
 	)
 	sc := bufio.NewScanner(io.LimitReader(resp.Body, maxStreamBytes))
 	sc.Buffer(make([]byte, 0, 64*1024), maxStreamBytes)
@@ -292,49 +415,38 @@ func (r *Resolver) fetch(ctx context.Context, schema, urn string) (string, error
 				Entity *sseEntity `json:"entity"`
 			}
 			if err := json.Unmarshal([]byte(payload), &d); err != nil || d.Entity == nil {
-				return "", fmt.Errorf("registry sent a malformed upsert")
+				return nil, fmt.Errorf("registry sent a malformed upsert")
 			}
-			if d.Entity.URN != urn {
-				continue // a relay that ignored ?urn= — not ours
+			snap[d.Entity.URN] = entState{
+				endpoint: d.Entity.Body.Endpoint,
+				schemaOK: contains(d.Entity.Schemas, schema),
 			}
-			if !contains(d.Entity.Schemas, schema) {
-				return "", fmt.Errorf("registry entity %s does not carry schema %s", urn, schema)
-			}
-			endpoint, found = d.Entity.Body.Endpoint, true
 		case "delete":
 			var d struct {
 				URN string `json:"urn"`
 			}
 			if err := json.Unmarshal([]byte(payload), &d); err != nil {
-				return "", fmt.Errorf("registry sent a malformed delete")
+				return nil, fmt.Errorf("registry sent a malformed delete")
 			}
-			if d.URN == urn {
-				endpoint, found = "", false
-			}
+			delete(snap, d.URN)
 		case "live":
-			if !found {
-				return "", fmt.Errorf("registry does not advertise %s", urn)
-			}
-			if endpoint == "" {
-				return "", fmt.Errorf("registry entity %s has no endpoint", urn)
-			}
-			return endpoint, nil
+			return snap, nil
 		case "end":
-			return "", fmt.Errorf("registry ended the stream before live")
+			return nil, fmt.Errorf("registry ended the stream before live")
 		case "error":
-			return "", fmt.Errorf("registry sent an error event")
+			return nil, fmt.Errorf("registry sent an error event")
 		default:
 			// `progress` moves only the cursor; an event this consumer does not
 			// know is skipped, as an SSE client skips one.
 		}
 	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return "", fmt.Errorf("registry timed out after %s", timeout)
+		return nil, fmt.Errorf("registry timed out after %s", timeout)
 	}
 	if err := sc.Err(); err != nil {
-		return "", fmt.Errorf("registry stream: %v", err)
+		return nil, fmt.Errorf("registry stream: %v", err)
 	}
-	return "", fmt.Errorf("registry stream closed before live")
+	return nil, fmt.Errorf("registry stream closed before live")
 }
 
 func contains(xs []string, x string) bool {
@@ -380,7 +492,7 @@ func (r *Resolver) cached(urn string, now time.Time) (string, bool) {
 	if !ok || e.Registry != r.BaseURL || e.FetchedAt.IsZero() {
 		return "", false
 	}
-	if age := now.Sub(e.FetchedAt); age < 0 || age >= r.TTL {
+	if age := now.Sub(e.FetchedAt); age < 0 || age >= r.ttl() {
 		return "", false
 	}
 	if r.validate(e.Endpoint) != nil {
@@ -403,9 +515,32 @@ func (r *Resolver) store(urn, endpoint string, now time.Time) {
 	r.writeCache(c)
 }
 
+// storeSnapshot caches every entity of snap that is usable (carries the
+// schema, has an endpoint, passes validate) under one fetched_at, so one
+// subscribe serves every service the CLI resolves until the TTL.
+func (r *Resolver) storeSnapshot(snap map[string]entState, now time.Time) {
+	if r.CachePath == "" {
+		return
+	}
+	c := r.readCache()
+	if c.Entries == nil {
+		c.Entries = map[string]cacheEntry{}
+	}
+	for urn, e := range snap {
+		if !e.schemaOK || e.endpoint == "" || r.validate(e.endpoint) != nil {
+			continue
+		}
+		c.Entries[urn] = cacheEntry{Endpoint: e.endpoint, Registry: r.BaseURL, FetchedAt: now}
+	}
+	r.writeCache(c)
+}
+
 // Forget drops urn's cached endpoint, so the next Endpoint call asks the
 // registry again. Callers use it when the endpoint they were given failed.
 func (r *Resolver) Forget(urn string) {
+	r.mu.Lock()
+	r.snap, r.snapKey, r.snapAt, r.stored = nil, "", time.Time{}, false
+	r.mu.Unlock()
 	if r.CachePath == "" {
 		return
 	}

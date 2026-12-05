@@ -648,6 +648,45 @@ type SubmitListingProblem struct {
 // DefaultSubmitPath is the token-authenticated submit-version route.
 const DefaultSubmitPath = "/api/v1/blocks/submit-version"
 
+// AppSubmitURN is the app-submit service as the public registry advertises it.
+// Its endpoint stands for appSubmitRoutePrefix: the service documents
+// POST {endpoint}/submit-version and GET {endpoint}/submissions, so with the
+// live endpoint (https://civitai.com/api/v1/blocks) both compose to exactly the
+// BaseURL-relative URLs. Withdraw and dev-token live under the same prefix but
+// the service does NOT advertise them, so they stay BaseURL-relative.
+const AppSubmitURN = "urn:apps.civitai.com:service/app-submit@1"
+
+// appSubmitRoutePrefix is the part of DefaultSubmitPath and SubmissionsPath the
+// app-submit endpoint replaces.
+const appSubmitRoutePrefix = "/api/v1/blocks"
+
+// appSubmitBase returns the base the submit-version and submissions routes
+// compose under — the registry's app-submit endpoint when c.Services resolves
+// one, else BaseURL + appSubmitRoutePrefix — and whether it was resolved to
+// something other than that fixed base. A resolver never fails it.
+func (c *Client) appSubmitBase(ctx context.Context) (base string, resolved bool) {
+	fixed := c.BaseURL + appSubmitRoutePrefix
+	if c.Services == nil {
+		return fixed, false
+	}
+	ep, _, err := c.Services.Resolve(ctx, AppSubmitURN)
+	if err != nil || ep == "" {
+		return fixed, false
+	}
+	ep = strings.TrimRight(ep, "/")
+	return ep, ep != fixed
+}
+
+// appSubmitDown reports whether a request's outcome says the app-submit
+// endpoint itself is failing: a 5xx, or a transport error (no HTTP answer). A
+// token or filesystem error is neither, and a 4xx is the service's answer.
+func appSubmitDown(status int, err error) bool {
+	if err != nil {
+		return civitai.IsTransportError(err)
+	}
+	return status >= 500
+}
+
 // submitTimeout governs the submit-version upload specifically. A submit
 // uploads a multi-file base64 ZIP and then waits for server-side processing
 // (publish-request creation), which can take well over the fast-call timeout.
@@ -1156,9 +1195,19 @@ func (c *Client) SubmitVersion(ctx context.Context, zipBytes []byte, slug, versi
 	// the real client and asserting the block DOES appear when the server answers.
 	var sent atomic.Bool
 	trace := submitRequestSentTrace(&sent)
+	// The submit target: the registry's app-submit endpoint + /submit-version,
+	// unless CIVITAI_SUBMIT_PATH moved the route (then BaseURL + SubmitPath, as
+	// always). fixed is the BaseURL-relative URL, the fallback.
+	fixed := c.BaseURL + c.SubmitPath
+	target, resolved := fixed, false
+	if c.SubmitPath == DefaultSubmitPath {
+		var base string
+		base, resolved = c.appSubmitBase(ctx)
+		target = base + strings.TrimPrefix(DefaultSubmitPath, appSubmitRoutePrefix)
+	}
 	build := func() (*http.Request, error) {
 		req, err := http.NewRequestWithContext(
-			httptrace.WithClientTrace(ctx, trace), http.MethodPost, c.BaseURL+c.SubmitPath, bytes.NewReader(body))
+			httptrace.WithClientTrace(ctx, trace), http.MethodPost, target, bytes.NewReader(body))
 		if err != nil {
 			// NOT tagged here, and a mutant proved why: this error travels back
 			// through authedDoWith, so the `!wrote.Load()` arm below tags it
@@ -1171,6 +1220,22 @@ func (c *Client) SubmitVersion(ctx context.Context, zipBytes []byte, slug, versi
 		return req, nil
 	}
 	status, raw, err := c.authedDoWith(ctx, c.submitClient(), build)
+	// 🔴 A SUBMIT IS NOT IDEMPOTENT, so a resolved endpoint that failed is
+	// replayed at the fixed URL ONLY when no byte of the request left this
+	// machine (a dial failure: nothing reached any server). A 5xx — or a
+	// failure after the body went out — may have created the submission, so it
+	// is NOT replayed: the endpoint is failed over (cache dropped, the rest of
+	// this run uses the fallback) and the error is returned as it always was.
+	if resolved {
+		switch {
+		case err != nil && !sent.Load() && civitai.IsTransportError(err):
+			c.Services.FailOver(AppSubmitURN)
+			target = fixed
+			status, raw, err = c.authedDoWith(ctx, c.submitClient(), build)
+		case appSubmitDown(status, err) && !isTimeoutErr(err):
+			c.Services.FailOver(AppSubmitURN)
+		}
+	}
 	if err != nil {
 		if isTimeoutErr(err) {
 			// 🔴 A TIMEOUT THAT WROTE NOTHING IS NOT AN UNKNOWN OUTCOME, AND THE
@@ -1577,9 +1642,10 @@ func (c *Client) GetBuzzAccount(ctx context.Context) (*BuzzAccount, error) {
 	return env.Result.Data.JSON, nil
 }
 
-// submissionsURL builds the GET URL with optional id / blockId query params.
-func (c *Client) submissionsURL(id, blockID string) string {
-	u := c.BaseURL + SubmissionsPath
+// submissionsURL builds the GET URL under base (an app-submit endpoint, see
+// appSubmitBase) with optional id / blockId query params.
+func (c *Client) submissionsURL(base, id, blockID string) string {
+	u := base + strings.TrimPrefix(SubmissionsPath, appSubmitRoutePrefix)
 	q := url.Values{}
 	if id != "" {
 		q.Set("id", id)
@@ -1593,13 +1659,28 @@ func (c *Client) submissionsURL(id, blockID string) string {
 	return u
 }
 
+// submissionsGet GETs the submissions route with the given selectors at the
+// app-submit base. A resolved base that gives no HTTP answer or a 5xx is failed
+// over and the GET (idempotent) is retried ONCE at BaseURL.
+func (c *Client) submissionsGet(ctx context.Context, id, blockID string) (int, []byte, error) {
+	get := func(base string) (int, []byte, error) {
+		return c.authedDo(ctx, func() (*http.Request, error) {
+			return http.NewRequestWithContext(ctx, http.MethodGet, c.submissionsURL(base, id, blockID), nil)
+		})
+	}
+	base, resolved := c.appSubmitBase(ctx)
+	status, raw, err := get(base)
+	if resolved && appSubmitDown(status, err) {
+		c.Services.FailOver(AppSubmitURN)
+		status, raw, err = get(c.BaseURL + appSubmitRoutePrefix)
+	}
+	return status, raw, err
+}
+
 // ListSubmissions returns the caller's own submissions (newest first). An empty
 // blockID lists all; a non-empty blockID narrows to that app's submissions.
 func (c *Client) ListSubmissions(ctx context.Context, blockID string) ([]Submission, error) {
-	build := func() (*http.Request, error) {
-		return http.NewRequestWithContext(ctx, http.MethodGet, c.submissionsURL("", blockID), nil)
-	}
-	status, raw, err := c.authedDo(ctx, build)
+	status, raw, err := c.submissionsGet(ctx, "", blockID)
 	if err != nil {
 		return nil, err
 	}
@@ -1658,10 +1739,7 @@ func (c *Client) GetSubmissionRows(ctx context.Context, id, blockID string) (*Su
 // dropping whichever one became a wrapper. A wrapper is still an accessor to
 // every caller that uses it.
 func (c *Client) getSubmissionRows(ctx context.Context, id, blockID string) (*Submission, []Submission, error) {
-	build := func() (*http.Request, error) {
-		return http.NewRequestWithContext(ctx, http.MethodGet, c.submissionsURL(id, blockID), nil)
-	}
-	status, raw, err := c.authedDo(ctx, build)
+	status, raw, err := c.submissionsGet(ctx, id, blockID)
 	if err != nil {
 		return nil, nil, err
 	}

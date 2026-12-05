@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/civitai/cli/internal/appapi"
-	"github.com/civitai/cli/internal/auth"
 	"github.com/civitai/cli/internal/config"
 	"github.com/civitai/cli/internal/manifest"
 	"github.com/civitai/cli/internal/ui"
@@ -129,7 +128,7 @@ and deployed (deployState 'live').`,
 				blockID = args[0]
 			}
 
-			client := appapi.NewWithSource(cfg.BaseURL(), auth.New(cfg), "")
+			client := newAppAPIClient(cfg, "")
 			ctx := context.Background()
 			out := cmd.OutOrStdout()
 

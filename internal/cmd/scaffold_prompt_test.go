@@ -41,6 +41,11 @@ func TestMain(m *testing.M) {
 	}
 	stdinIsTTY = func() bool { return false }
 	latestReleaseURL = "http://127.0.0.1:1/no-release-endpoint-in-tests"
+	// No test reaches the live registry: a command on the production base
+	// would otherwise subscribe to registry.civitai.com (servicesFor). A test
+	// that exercises discovery sets CIVITAI_NO_REGISTRY="" itself and points
+	// the resolver at a local server.
+	_ = os.Setenv("CIVITAI_NO_REGISTRY", "1")
 	// HOME, APPDATA and the XDG roots point at a temp tree for the whole run:
 	// most tests here set XDG_CONFIG_HOME only, which os.UserConfigDir ignores on
 	// macOS and Windows (issue #931).

@@ -78,6 +78,21 @@ type Client struct {
 	// their httptest servers bind plain-http loopback (127.0.0.1), which the guard
 	// would otherwise block. Never set it in production code.
 	AllowPrivateDownloadHosts bool
+	// Services, when set, resolves the endpoint of a service the public
+	// registry advertises — today only the app catalog (SearchApps, GetApp). A
+	// resolved endpoint REPLACES BaseURL for that service, so set it only when
+	// BaseURL is the production default; nil keeps every request on BaseURL.
+	Services ServiceResolver
+}
+
+// ServiceResolver resolves a registry service URN to its endpoint (an absolute
+// URL). A resolver must never fail a request: on any discovery failure it
+// returns the service's fixed fallback. FailOver is called when the endpoint it
+// returned gave no HTTP answer or a 5xx; the request is then retried once at
+// the client's own BaseURL-relative URL.
+type ServiceResolver interface {
+	Resolve(ctx context.Context, urn string) (endpoint, source string, err error)
+	FailOver(urn string)
 }
 
 // New builds a Client with sane defaults from a static token (personal API key

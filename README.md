@@ -1467,6 +1467,20 @@ civitai app search panorama --verbose   # stderr: which endpoint, and from where
   registry nor the search request follows a redirect to another host or from
   `https` to `http`. `CIVITAI_REGISTRY_URL` points it at another registry and
   `CIVITAI_NO_REGISTRY=1` turns it off ([Configuration](#configuration)).
+- **The same discovery serves the app catalog and app submit.** One read of the
+  registry caches every service it advertises. `app list` / `app view` read the
+  catalog at the `service/app-catalog@1` endpoint (fallback
+  `https://civitai.com/api/v1/apps`), and `app submit` / `app status` reach
+  `submit-version` and `submissions` under the `service/app-submit@1` endpoint
+  (fallback `https://civitai.com/api/v1/blocks`); with today's registry both
+  compose to exactly the URLs the CLI used before. A catalog or submissions
+  request whose discovered endpoint gives no HTTP answer or a 5xx is retried
+  once at the fallback. A submit upload is retried there only when nothing was
+  sent (the endpoint could not be reached); after a 5xx it is not replayed,
+  because the submission may already exist. Discovery is used only on the
+  default base: with `CIVITAI_BASE_URL` (or `CIVITAI_SUBMIT_PATH`) set, every
+  route stays on that base as before. `app withdraw` and `app dev-token` are not
+  advertised by the registry and are not discovered.
 
 ## App metrics
 
@@ -2007,7 +2021,7 @@ page are about the human output only.
 | Submit endpoint | — | `CIVITAI_SUBMIT_PATH` | `/api/v1/blocks/submit-version` |
 | Skip the update check | — | `CIVITAI_NO_UPDATE_CHECK` | unset (the check runs) |
 | dev-tunnel SSH endpoint | — | `CIVITAI_DEV_TUNNEL_ENDPOINT` | `sish.civitai.com:2224` |
-| Registry for service discovery (`app search`) | — | `CIVITAI_REGISTRY_URL` | `https://registry.civitai.com` |
+| Registry for service discovery (`app search`, the app catalog, app submit) | — | `CIVITAI_REGISTRY_URL` | `https://registry.civitai.com` |
 | Turn service discovery off (use the built-in endpoint) | — | `CIVITAI_NO_REGISTRY` (`1`/`true`/…) | unset (discovery runs) |
 | Disable colour | — | `NO_COLOR` (any non-empty value), `CIVITAI_NO_COLOR` (**boolean only**: `1`/`true`/…) | unset |
 | Force colour | — | `CLICOLOR_FORCE` (non-empty, not `0`), `CIVITAI_COLOR` (**boolean only**: `1`/`true`/…) | unset |

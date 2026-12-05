@@ -565,7 +565,7 @@ func TestReadRepairMatrixNamesEveryTestInThisFile(t *testing.T) {
 // decode. It fails in both directions: a third caller (the set grew — decide
 // whether it should mirror) and a named one that no longer calls it (the set
 // shrank — postInto's "it mirrors getInto" comment has gone stale again).
-var decodeBodyCallers = []string{"getInto", "postInto"}
+var decodeBodyCallers = []string{"getInto", "postInto", "getCatalogInto"}
 
 // TestDecodeBodyIsSharedByGetIntoAndPostInto is the structural half of finding
 // 6. The behavioural test above can only see the repair; this sees the SEAM —

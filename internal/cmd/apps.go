@@ -236,7 +236,7 @@ func ownedSubmission(ctx context.Context, slug string) *appapi.Submission {
 	if err != nil || cfg.Token() == "" {
 		return nil
 	}
-	subs, err := appapi.NewWithSource(cfg.BaseURL(), auth.New(cfg), "").ListSubmissions(ctx, slug)
+	subs, err := newAppAPIClient(cfg, "").ListSubmissions(ctx, slug)
 	if err != nil {
 		return nil
 	}
@@ -315,7 +315,11 @@ func newLoginGatedReader() (*civitai.Client, error) {
 		return nil, civitai.Tag(civitai.ErrUnauthorized,
 			fmt.Errorf("no token configured — run `civitai login` (or set CIVITAI_TOKEN) to browse the App store"))
 	}
-	return civitai.NewWithSource(cfg.BaseURL(), auth.New(cfg)), nil
+	client := civitai.NewWithSource(cfg.BaseURL(), auth.New(cfg))
+	// The catalog's endpoint is read from the public registry (app-catalog)
+	// when the base is production's; see servicesFor.
+	client.Services = servicesFor(cfg.BaseURL())
+	return client, nil
 }
 
 // appRating renders a recommend rollup as a compact percentage, or a dash when

@@ -8,8 +8,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/civitai/cli/internal/appapi"
-	"github.com/civitai/cli/internal/auth"
 	"github.com/civitai/cli/internal/config"
 	"github.com/civitai/cli/internal/manifest"
 	"github.com/civitai/cli/pkg/civitai"
@@ -77,7 +75,7 @@ stderr.`,
 			if cfg.Token() == "" {
 				return fail(m.BlockID, civitai.Tag(civitai.ErrUnauthorized, fmt.Errorf("no token configured — run `civitai login` (or set CIVITAI_TOKEN)")))
 			}
-			client := appapi.NewWithSource(cfg.BaseURL(), auth.New(cfg), "")
+			client := newAppAPIClient(cfg, "")
 			return runAppPlatformUpdates(cmd, client, client.GetForgejoCloneInfo, dir, m.BlockID, jsonOut)
 		},
 	}

@@ -20,7 +20,6 @@ import (
 	"github.com/charmbracelet/bubbles/spinner"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/civitai/cli/internal/appapi"
-	"github.com/civitai/cli/internal/auth"
 	"github.com/civitai/cli/internal/config"
 	"github.com/civitai/cli/internal/devtunnel"
 	"github.com/civitai/cli/internal/dnsprobe"
@@ -373,7 +372,7 @@ enrolled the mint reports "not available" — ask to be added to the cohort.`,
 				return civitai.Tag(civitai.ErrUnauthorized, fmt.Errorf("no token configured — run `civitai login` (or set CIVITAI_TOKEN)"))
 			}
 
-			client := appapi.NewWithSource(cfg.BaseURL(), auth.New(cfg), "")
+			client := newAppAPIClient(cfg, "")
 
 			// Read the LOCAL manifest scopes (from the CWD — the dev runs this from
 			// their App project dir) so the server can grant them to the tunnel token
