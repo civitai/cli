@@ -1769,7 +1769,7 @@ Every flag, offline: `civitai download --help`.
 ## Generate
 
 `civitai generate "<prompt>"` runs a text-to-image generation on Civitai's
-generator.
+generator — or image-to-image / image-to-video with `--image` and `--ecosystem`.
 
 > 🔴 **This spends real Buzz and cannot be undone.** A submitted generation is
 > charged the moment the orchestrator accepts it, and nothing local calls that
@@ -1821,9 +1821,30 @@ shows the choice but the estimate is priced without it, and a type the site does
 not offer is **not refused** by the server — it pays from its default account
 instead (yellow on civitai.com included).
 
+**Image-to-video.** Name a video ecosystem (`Veo3`, `Kling`, `Seedance`,
+`MiniMaxH3`, `Vidu`, `HappyHorse`, `GeminiOmni`) and exactly **one** `--image`
+— the clip's first frame — and the run is an `img2vid` job whose output is
+saved as an `.mp4`. `--duration <seconds>` sets the length. Unlike the image
+path, these flags are **checked locally** against what the ecosystem's default
+model accepts, because the server silently drops, snaps or replaces a value it
+does not take and still charges. **The clip's shape is per ecosystem:** Veo3,
+GeminiOmni and MiniMaxH3 snap the still to a fixed set of ratios and send that,
+so a still that is not already one of them is refused (crop it — a 4:5 still on
+Veo3 went out as 1:1 and failed); Seedance never reads the still, so
+`--aspect-ratio` is required there and must match it; Kling, Vidu and HappyHorse
+send no ratio. For a vertical clip, crop the still to 9:16. Measured once: Seedance
+refused a still of a photoreal person (2026-12-04). `--checkpoint`,
+`--lora` and `--quantity` are refused on a video run. Each ecosystem's options
+are listed in `civitai generate --help`. Other video ecosystems (Wan, LTXV,
+Flux3Video, HyV1) are refused rather than sent.
+
 ```bash
 # Price it. Spends nothing.
 civitai generate "a cat wearing sunglasses" --dry-run
+
+# Image-to-video: a 5 s clip from ./still.png, saved as ./clips/clip-1.mp4
+civitai generate "she raises the phone and smiles" --ecosystem Kling \
+  --image ./still.png --duration 5 --out-dir ./clips --out-name 'clip-{n}{ext}' --yes --json
 
 # Generate, refusing if the estimate exceeds 50 Buzz, and wait for the images
 civitai generate "a cat" --quantity 4 --max-cost 50 --yes --out-dir ./out

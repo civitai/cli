@@ -316,7 +316,7 @@ func TestDownloadOutputsErrorsCannotForgeALine(t *testing.T) {
 		outs := []genapi.Output{{Blob: genapi.Blob{URL: &url}}}
 
 		// Pre-create what planOutputTarget will choose, so the refusal fires.
-		target, err := planOutputTarget("", dir, hostileID, 1, url)
+		target, err := planOutputTarget("", dir, hostileID, 1, blobExtension(url))
 		if err != nil {
 			t.Fatalf("CONTROL failure, not a finding: planOutputTarget refused the fixture: %v", err)
 		}

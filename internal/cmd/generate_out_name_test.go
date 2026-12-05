@@ -27,7 +27,7 @@ import (
 // The default (empty) template must still be the historical scheme. If this
 // drifts, every existing caller's filenames change silently.
 func TestRenderOutName_EmptyTemplateIsTheHistoricalScheme(t *testing.T) {
-	got, err := renderOutName("", "wf_123", 2, "https://x/o/a.jpeg")
+	got, err := renderOutName("", "wf_123", 2, blobExtension("https://x/o/a.jpeg"))
 	if err != nil {
 		t.Fatalf("default template: %v", err)
 	}
@@ -49,7 +49,7 @@ func TestRenderOutName_ExpandsTheThreePlaceholders(t *testing.T) {
 		{"a}b{c-{n}{ext}", "https://x/o/a.jpeg", "a}b{c-7.jpeg"},
 	}
 	for _, tc := range cases {
-		got, err := renderOutName(tc.tmpl, "wf_123", 7, tc.url)
+		got, err := renderOutName(tc.tmpl, "wf_123", 7, blobExtension(tc.url))
 		if err != nil {
 			t.Errorf("renderOutName(%q): %v", tc.tmpl, err)
 			continue
@@ -80,7 +80,7 @@ func TestRenderOutName_ExtIsTheBoundedExtension(t *testing.T) {
 		"://nonsense":                            "img.bin",
 	}
 	for url, want := range cases {
-		got, err := renderOutName("img{ext}", "wf_123", 1, url)
+		got, err := renderOutName("img{ext}", "wf_123", 1, blobExtension(url))
 		if err != nil {
 			t.Errorf("renderOutName with url %q: %v", url, err)
 			continue
@@ -98,7 +98,7 @@ func TestRenderOutName_ExtIsTheBoundedExtension(t *testing.T) {
 // file called "wf_123{workflowid}.jpeg" is a mystery, an error is not.
 func TestRenderOutName_UnknownPlaceholderIsRefused(t *testing.T) {
 	for _, tmpl := range []string{"{workflowid}-{n}{ext}", "{N}{ext}", "{}", "{ workflow }{ext}", "{extension}"} {
-		_, err := renderOutName(tmpl, "wf_123", 1, "https://x/o/a.jpeg")
+		_, err := renderOutName(tmpl, "wf_123", 1, blobExtension("https://x/o/a.jpeg"))
 		if err == nil {
 			t.Errorf("renderOutName(%q) must be refused", tmpl)
 			continue
@@ -119,7 +119,7 @@ func TestRenderOutName_UnknownPlaceholderIsRefused(t *testing.T) {
 // either a file named "   " or the default scheme the user was replacing.
 func TestRenderOutName_EmptyRenderIsRefused(t *testing.T) {
 	for _, tmpl := range []string{" ", "   ", "\t"} {
-		_, err := renderOutName(tmpl, "wf_123", 1, "https://x/o/a.jpeg")
+		_, err := renderOutName(tmpl, "wf_123", 1, blobExtension("https://x/o/a.jpeg"))
 		if err == nil {
 			t.Fatalf("renderOutName(%q) must be refused", tmpl)
 		}

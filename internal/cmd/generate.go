@@ -139,13 +139,24 @@ const noFailureReasonNote = "the orchestrator often supplies no failure reason, 
 // may end in a full stop, unlike this repo's own error copy, is the accepted
 // cost of passing it through verbatim.
 func serverReasonSuffix(wf *genapi.Workflow) string {
+	refused := ""
+	if wf != nil && wf.ContentRefused() {
+		refused = contentRefusedNote
+	}
 	if wf != nil {
 		if reason := wf.FailureReasonText(); reason != "" {
-			return ". The server reported: " + indentContinuation(safeTerm(reason), "  ")
+			return ". The server reported: " + indentContinuation(safeTerm(reason), "  ") + refused
 		}
 	}
-	return " (" + noFailureReasonNote + ")"
+	return " (" + noFailureReasonNote + ")" + refused
 }
+
+// contentRefusedNote is appended when the orchestrator flags a step
+// `externalTOSViolation` — the provider refused the request's CONTENT. It keys
+// off that boolean, never the provider's wording (item 13), and it says the
+// one thing the flag makes certain: the same input is refused again. It says
+// nothing about the charge (item 28).
+const contentRefusedNote = ". The provider flagged this as a content-policy refusal of the input (externalTOSViolation), so re-running the same image and prompt will be refused the same way"
 
 // Classification sentinels for generation failures that the HTTP-status mapping
 // alone gets wrong. They carry NO user-visible text: they are ATTACHED via
@@ -238,14 +249,20 @@ type generateOpts struct {
 	// images are the --image values (local paths and/or https URLs).
 	images []string
 	// ecosystem is the --ecosystem passthrough. It is REQUIRED with --image; see
-	// validateGenerateOpts.
-	ecosystem  string
-	dryRun     bool
-	jsonOut    bool
-	assumeYes  bool
-	maxCost    int
-	maxCostSet bool
-	baseURL    string
+	// validateGenerateOpts. A VIDEO ecosystem (see videoEcosystems) switches the
+	// run to image-to-video.
+	ecosystem string
+	// duration is --duration, the clip length in seconds for image-to-video.
+	// durationSet records that it was GIVEN: unset, the key is absent from the
+	// graph and the server applies the ecosystem's default (item 14).
+	duration    int
+	durationSet bool
+	dryRun      bool
+	jsonOut     bool
+	assumeYes   bool
+	maxCost     int
+	maxCostSet  bool
+	baseURL     string
 	// failOnSubstitution turns a reported checkpoint substitution from a warning
 	// into a refusal. Opt-in: the DEFAULT is to warn and continue, because the
 	// server preserves a substitution deliberately so that a script pinned to a
@@ -453,6 +470,28 @@ run from 1 to 7 and are not knowable from here; over the limit the extras are
 dropped with no error and the truncated job is billed. The CLI refuses more than
 7 (no ecosystem accepts more) and warns for anything above 1.
 
+IMAGE-TO-VIDEO: name a video --ecosystem and exactly one --image, and the run
+becomes an image-to-video job — the image is the clip's first frame, and the
+clip is saved like any other output (an .mp4, named by --out-name). Each
+ecosystem runs its DEFAULT model, and what that model accepts is CHECKED LOCALLY,
+because the server does not refuse what it cannot use: it deletes an option the
+ecosystem does not take, snaps an out-of-range length to the nearest bound, and
+swaps an unoffered ratio for its default — and charges for the result.
+` + videoEcosystemHelp() + `
+THE CLIP'S SHAPE IS DECIDED PER ECOSYSTEM, by one of three rules. "Image must be
+R" means the server snaps the first frame to the
+nearest ratio it supports and sends THAT, so a still that is not already R is
+refused (crop it first — a 4:5 still on Veo3 went out as 1:1 and failed);
+"--aspect-ratio … REQUIRED" means the image is never consulted and the server
+would otherwise send its default; "image sent as given" means no ratio is sent
+and the provider decides. For a vertical clip, crop the still to 9:16.
+Measured once: Seedance refused a still of a photoreal person (2026-12-04).
+--checkpoint, --lora and --quantity are refused on a video run, and so is
+--negative-prompt where the list above does not name it.
+Pricing, confirmation, --max-cost and --yes work exactly as for images. Other
+video ecosystems (Wan, LTXV, Flux3Video, HyV1) are refused rather than sent.
+--print-input prints the video graph, but --input refuses it (txt2img only).
+
 RAW GRAPHS: --input <file> (or --input -) sends a generation-graph JSON document
 exactly as written, instead of building one from the flags above. It is how you
 reach graph parameters this CLI has no flag for — seed, steps, cfgScale and
@@ -507,6 +546,14 @@ path that resolves model ids before anything is submitted.`,
   civitai generate "combine these" --ecosystem Seedream \
     --image https://example.com/a.jpg --image ./b.png --yes
 
+  # Image-to-video: a 5-second clip whose first frame is ./still.png
+  civitai generate "she raises the phone and smiles" --ecosystem Kling \
+    --image ./still.png --duration 5 --dry-run
+
+  # …submitted unattended, saved as ./clips/clip-1.mp4, the workflow on stdout
+  civitai generate "she raises the phone and smiles" --ecosystem Kling \
+    --image ./still.png --duration 5 --out-dir ./clips --out-name 'clip-{n}{ext}' --yes --json
+
   # Your own checkpoint (a VERSION id) plus a LoRA at 0.8 strength. A checkpoint
   # does NOT bring its settings with it — steps, cfg scale and sampler follow the
   # ecosystem — so name the ecosystem that checkpoint belongs to. Which one that
@@ -557,6 +604,7 @@ path that resolves model ids before anything is submitted.`,
 			o.checkpointSet = cmd.Flags().Changed("checkpoint")
 			o.maxCostSet = cmd.Flags().Changed("max-cost")
 			o.buzzTypeSet = cmd.Flags().Changed("buzz-type")
+			o.durationSet = cmd.Flags().Changed("duration")
 
 			cfg, err := config.Load()
 			if err != nil {
@@ -660,8 +708,12 @@ path that resolves model ids before anything is submitted.`,
 		"reference image for image-to-image: a local file (png or jpeg, uploaded) or an https URL (passed through). "+
 			"Repeatable. Requires --ecosystem, and only some ecosystems accept reference images at all")
 	cmd.Flags().StringVar(&o.ecosystem, "ecosystem", "",
-		"model family to generate with, e.g. Qwen or Flux1Kontext. Sent to the server verbatim and NOT checked locally; "+
-			"required with --image because the server only promotes a job to image-to-image when the ecosystem is stated")
+		"model family to generate with, e.g. Qwen or Flux1Kontext. Sent to the server verbatim; "+
+			"required with --image because the server only promotes a job to image-to-image when the ecosystem is stated. "+
+			"A VIDEO ecosystem ("+supportedVideoEcosystemList()+") makes the run image-to-video, and that one IS checked locally")
+	cmd.Flags().IntVar(&o.duration, "duration", 0,
+		"image-to-video only: the clip length in seconds. Unset, the ecosystem's default applies. Checked locally against what the "+
+			"chosen video ecosystem accepts, because the server would snap or drop an unaccepted value and still charge")
 
 	cmd.Flags().BoolVar(&o.dryRun, "dry-run", false, "print the cost estimate and exit without submitting (spends nothing)")
 	cmd.Flags().BoolVar(&o.jsonOut, "json", false, "emit the raw server payload on stdout (scriptable)")
@@ -795,6 +847,9 @@ func graphInputFlags(o generateOpts) []string {
 	if o.ecosystem != "" {
 		used = append(used, "--ecosystem")
 	}
+	if o.durationSet {
+		used = append(used, "--duration")
+	}
 	return used
 }
 
@@ -877,7 +932,7 @@ func validateGenerateOpts(o *generateOpts) error {
 	// through planOutputTarget — the same function the download loop uses — so
 	// the pre-spend answer and the on-disk answer cannot drift apart.
 	if o.outName != "" {
-		if _, err := planOutputTarget(o.outName, o.outDir, outNameProbeWorkflowID, 1, outNameProbeURL); err != nil {
+		if _, err := planOutputTarget(o.outName, o.outDir, outNameProbeWorkflowID, 1, blobExtension(outNameProbeURL)); err != nil {
 			return asUsageError(err)
 		}
 	}
@@ -888,6 +943,14 @@ func validateGenerateOpts(o *generateOpts) error {
 	}
 	if err := validateImageOpts(o); err != nil {
 		return err
+	}
+	// After the --image rules, before the --buzz-type one: it reads --image and
+	// --ecosystem, and like them it must refuse before anything is uploaded.
+	// (With --input every content flag is already refused above.)
+	if !usingInput {
+		if err := validateVideoOpts(o); err != nil {
+			return err
+		}
 	}
 	return validateBuzzType(o)
 }
@@ -1060,6 +1123,9 @@ type resolvedGraph struct {
 	// name the FILE the user is about to be charged for rather than a prompt it
 	// deliberately did not parse out of it.
 	inputPath string
+	// video is set for an image-to-video graph (workflow videoWorkflow), so the
+	// spend screens name that workflow and drop the img2img-only caveats.
+	video bool
 }
 
 // buildInputGraph loads, validates and wraps a `--input` graph.
@@ -1101,9 +1167,10 @@ func buildInputGraph(cmd *cobra.Command, o generateOpts) (*resolvedGraph, error)
 // spend, and before the cost estimate the user is shown.
 func buildGenerateGraph(ctx context.Context, deps generateDeps, o generateOpts) (*resolvedGraph, error) {
 	out := &resolvedGraph{graph: genapi.Graph{
-		// 🔴 Always "txt2img", even with --image. The server promotes it to
+		// 🔴 "txt2img", even with --image. The server promotes it to
 		// img2img:edit itself; sending an img2img workflow value is a DIFFERENT
-		// and worse request — see AGENTS.md item 19(a).
+		// and worse request — see AGENTS.md item 19(a). The ONE exception is a
+		// video ecosystem, which has no promotion to lean on — see videoWorkflow.
 		Workflow:       generateWorkflow,
 		Ecosystem:      strings.TrimSpace(o.ecosystem),
 		Prompt:         o.prompt,
@@ -1112,6 +1179,13 @@ func buildGenerateGraph(ctx context.Context, deps generateDeps, o generateOpts) 
 	}}
 	if o.quantitySet {
 		out.graph.Quantity = genapi.Ptr(o.quantity)
+	}
+	if isVideoRun(o) {
+		out.graph.Workflow = videoWorkflow
+		out.video = true
+		if o.durationSet {
+			out.graph.Duration = genapi.Ptr(o.duration)
+		}
 	}
 
 	if o.checkpointSet {
@@ -1151,7 +1225,7 @@ func buildGenerateGraph(ctx context.Context, deps generateDeps, o generateOpts) 
 	}
 	// Reference images last: it is the only step that can UPLOAD, so a bad
 	// --checkpoint / --lora id still fails without having stored anything.
-	imgs, err := resolveImages(ctx, deps, o.images)
+	imgs, err := resolveImagesChecked(ctx, deps, o.images, videoFrameCheck(o))
 	if err != nil {
 		return nil, err
 	}
@@ -1915,6 +1989,11 @@ const imagePromotionNote = "Image editing is requested AS txt2img plus --image; 
 // The empty note is the no-image signal; callers must not print an empty line
 // for it.
 func workflowLines(built *resolvedGraph) (label, note string) {
+	if built != nil && built.video {
+		// The video workflow is sent AS-IS — no promotion happens, so there is
+		// nothing for the note to explain (see videoWorkflow).
+		return videoWorkflow, ""
+	}
 	if built == nil || len(built.images) == 0 {
 		return generateWorkflow, ""
 	}
@@ -1949,6 +2028,17 @@ func printImageDisclosure(errw io.Writer, o generateOpts, built *resolvedGraph) 
 	}
 	for _, img := range built.images {
 		fmt.Fprintf(errw, "  Image:      %s\n", img)
+	}
+	if built.video {
+		// The img2img caveat below is FALSE here and must not print: an img2vid
+		// graph REQUIRES its image (imagesDef min 1), so it cannot be dropped
+		// into a text-only job. What the video screens owe instead is the length
+		// the user is paying for.
+		fmt.Fprintf(errw, "  Duration:   %s\n", videoDurationLine(o))
+		if shape := videoShapeLine(o, built); shape != "" {
+			fmt.Fprintf(errw, "  Shape:      %s\n", shape)
+		}
+		return
 	}
 	if len(built.images) > 0 {
 		fmt.Fprintln(errw, ui.For(errw).Dim(

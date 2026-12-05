@@ -101,7 +101,8 @@ type Blob struct {
 	Height        *int    `json:"height"`
 }
 
-// stepOutput covers the output containers an image-producing step can use. The
+// stepOutput covers the output containers an image-producing step can use, plus
+// the video step's two (see Video below). The
 // orchestrator's step output is a discriminated union keyed on the step's
 // `$type`; rather than vendor the 51-engine table (this repo's anti-mirror
 // rule), all three image-shaped containers are read and whichever is populated
@@ -111,6 +112,25 @@ type stepOutput struct {
 	Images []Blob `json:"images"`
 	Blobs  []Blob `json:"blobs"`
 	Blob   *Blob  `json:"blob"`
+	// Video and AdditionalVideos are the `videoGen` step's containers — a
+	// SINGULAR `video` (the primary slot) plus `additionalVideos` for engines
+	// that batch several clips in one job. Read them exactly as the site does:
+	// civitai/civitai -> src/server/services/orchestrator/
+	// orchestration-new.service.ts `normalizeStepOutput`, case 'videoGen':
+	// `[...(output.video ? [video] : []), ...(output.additionalVideos ?? [])]`;
+	// the orchestrator client types them as `VideoGenOutput { video?: VideoBlob;
+	// additionalVideos?: VideoBlob[] | null }`.
+	//
+	// 🔴 Without these two fields a succeeded videoGen workflow decodes to ZERO
+	// outputs — none of images/blobs/blob is populated on a videoGen step — so
+	// `generate` would report "succeeded but produced no deliverable outputs —
+	// it was charged" for a clip sitting on the server, and `workflows get`
+	// listed none (shown red against the pre-change decoder by
+	// TestGetWorkflow_VideoGenStepYieldsItsClips). The video step's
+	// `draftCache` blob is deliberately NOT read: it is an encrypted re-render
+	// cache, not a deliverable.
+	Video            *Blob  `json:"video"`
+	AdditionalVideos []Blob `json:"additionalVideos"`
 	// Errors is the orchestrator's own account of why the step failed, and it is
 	// a SIBLING OF `images` INSIDE `output` — not a field on the step, and not an
 	// array of objects. Measured across 8 real workflows (civitai/cli#367): the
@@ -130,6 +150,23 @@ type stepOutput struct {
 	// is not part of the container union: an `imageGen` step fills `images` and a
 	// `comfy` step fills `blobs`, and either can carry `errors` alongside.
 	Errors []string `json:"errors"`
+	// Message is the OTHER place the orchestrator writes a step's reason: a
+	// `videoGen` step carries a single `output.message` instead of `errors`,
+	// beside `externalTOSViolation: true` when the provider refused the content
+	// (civitai/civitai -> src/server/services/blocks/workflow-failure.ts:8-12;
+	// the site's own extractStepErrors reads it,
+	// src/server/services/orchestrator/provider-errors.ts:46-49).
+	//
+	// 🔴 Before this field a refused video run printed "the orchestrator often
+	// supplies no failure reason" while the payload said, verbatim, "The
+	// request failed because the input image 'content[1]' may contain real
+	// person" (measured, Seedance, workflow 8753561-20261204204114375-b6gd).
+	// Passed through verbatim, like Errors.
+	Message string `json:"message"`
+	// ExternalTOSViolation is the provider's content refusal flag. It is a
+	// structured boolean, not wording, so the CLI may branch on it: a refused
+	// INPUT fails the same way on every re-run (see ContentRefused).
+	ExternalTOSViolation bool `json:"externalTOSViolation"`
 }
 
 // stepMetadata is the per-step user metadata. It carries the two fields the raw
@@ -207,7 +244,29 @@ type Step struct {
 //
 // 🔴 It is emptiness, never meaning: item 13 forbids judging what a reason SAYS,
 // and nothing here reads the words. A reason with one visible rune survives.
-func (s Step) failureReasons() []string { return dedupeReasons(s.Output.Errors) }
+func (s Step) failureReasons() []string { return dedupeReasons(s.rawReasons()) }
+
+// rawReasons is every server-written reason on one step, in wire order:
+// `output.errors` then `output.message`. Both callers that dedupe a step's
+// reasons build `raw` from it, so the two wire fields cannot be read in one
+// place and forgotten in the other.
+func (s Step) rawReasons() []string {
+	if strings.TrimSpace(s.Output.Message) == "" {
+		return s.Output.Errors
+	}
+	return append(append([]string(nil), s.Output.Errors...), s.Output.Message)
+}
+
+// ContentRefused reports that some step's provider refused the request's
+// content (`output.externalTOSViolation`). Read off the flag, never the words.
+func (w *Workflow) ContentRefused() bool {
+	for _, st := range w.Steps {
+		if st.Output.ExternalTOSViolation {
+			return true
+		}
+	}
+	return false
+}
 
 // dedupeReasons is THE rule for turning a server-supplied `errors` array into
 // the reasons a renderer may show: trim, drop what says nothing, drop an EXACT
@@ -282,7 +341,7 @@ func hasPrintableContent(s string) bool { return saferune.HasVisibleContent(s) }
 func (w *Workflow) FailureReasons() []string {
 	var raw []string
 	for _, st := range w.Steps {
-		raw = append(raw, st.Output.Errors...)
+		raw = append(raw, st.rawReasons()...)
 	}
 	return dedupeReasons(raw)
 }
@@ -308,6 +367,14 @@ func (s Step) blobs() []Blob {
 		return s.Output.Blobs
 	case s.Output.Blob != nil:
 		return []Blob{*s.Output.Blob}
+	case s.Output.Video != nil || len(s.Output.AdditionalVideos) > 0:
+		// Primary first, then the batch remainder — the site's order, which is
+		// what makes {n} in an --out-name the same clip the site shows as n.
+		var out []Blob
+		if s.Output.Video != nil {
+			out = append(out, *s.Output.Video)
+		}
+		return append(out, s.Output.AdditionalVideos...)
 	}
 	return nil
 }

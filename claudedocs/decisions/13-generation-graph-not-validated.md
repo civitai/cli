@@ -72,6 +72,107 @@ effect would show. It is pinned by the golden
 this surface being unpinned is why a false money claim survived every green
 suite.
 
+## 🔴 THE VIDEO ECOSYSTEM TABLE — a bounded exception, recorded here on purpose
+
+**Read this before adding, removing or widening a row of `videoEcosystems`
+(`internal/cmd/generate_video.go`).** Image-to-video added the one vendored
+per-ecosystem table this item says the generation path must never hold. It was
+added deliberately, against the rule, and the exception is bounded as follows.
+
+**Why the rule's own argument runs the other way on video.** Item 13 weighs a
+stale table (refuses valid new input) against the gap it closes, and finds the
+table worse. On the video graphs the gap is a charge every time, with no
+signal: an undeclared node is deleted (`--aspect-ratio` on an img2vid graph that
+derives its ratio from the image, `--duration` on Vidu Q1), a slider value is
+SNAPPED to its bound (`--duration 20` on MiniMaxH3 bills 15 s), an aspect ratio
+outside the set FALLS BACK to the default, and Veo3's duration input has no
+option check at all. The whatIf reply echoes none of it, and there is no live
+lookup to make instead (`generation.getGenerationConfig` carries gate state, not
+graph options). So the only pre-spend place to catch it is locally.
+
+**And without the table the path is not merely unchecked, it is wrong.** The
+pre-change CLI sent `txt2img` + images for every ecosystem; the server routed a
+video key to the image hub, whose ecosystem `correct` re-pointed it at an image
+ecosystem. Measured on civitai.com, 2026-12-04, pre-change binary:
+`--ecosystem Veo3 --image …` priced **1** Buzz with image factors
+`{size, steps, scheduler, quantity}` — a still image, billed. The video
+workflow value (`img2vid`) therefore has to be SENT, and sending it requires
+knowing which keys are video ecosystems.
+
+**The bounds that make it tolerable — keep all four:**
+
+- **(i) It only ever REFUSES.** A stale row refuses a value the server would now
+   accept; nothing in the table widens what is sent. That is the failure item 13
+   names, accepted knowingly, in the direction that costs no Buzz.
+- **(ii) Default model version only.** Options differ per version (Kling legacy
+   5|10 s, V3 5–15, V4 3–30), so `--checkpoint`/`--lora` are refused on the video
+   path rather than modelled.
+- **(iii) Every row cites its graph file and line** (`source`, at civitai/civitai
+   `0c378162b3`) and **was priced live with `--dry-run`** before it was added.
+   HyV1 was dropped because its default model answered every estimate with
+   "… is not enabled for generation" — an unverifiable row is not added.
+   `TestVideoEcosystemTableLedger` makes adding or dropping a row deliberate.
+- **(iv) The image path is untouched.** A non-video `--ecosystem` is still sent
+   unexamined; "Grok", which is both an image and a video ecosystem, stays on the
+   image-edit path.
+
+**🔴 CORRECTION AFTER THE FIRST TWO PAID RUNS (2026-12-04) — the table first
+read the GRAPHS only, and the HANDLERS decide what is sent.** Two operator-
+approved smoke runs with a 1024x1280 (4:5) still failed; each workflow's own
+record shows a debit and an equal credit (392 / 670):
+
+- **Seedance** (`8753561-20261204204114375-b6gd`) was sent `aspectRatio: "16:9"`:
+  its img2vid graph keeps an aspectRatio node whose default is 16:9, and
+  `seedance.handler.ts:31` sends the node and never reads the image. The table
+  had said nothing was sent unless `--aspect-ratio` was given. Its provider then
+  refused the still: `externalTOSViolation: true`, message "… the input image
+  'content[1]' may contain real person".
+- **Veo3** (`8753561-20261204204121545-knwj`) was sent `aspectRatio: "1:1"`:
+  `veo3.handler.ts:16-21,55-56` snaps the image to the nearest of
+  16:9/1:1/9:16, and 4:5 is nearest 1:1. The SITE never sends that: its image
+  input crops a Veo3 first frame to 16:9 or 9:16 first (`veo3.graph.ts:55`,
+  imagesDef `aspectRatios`, "allowed aspect ratios for cropping",
+  `ImageUploadMultipleInput.tsx:71-72`). The step failed in ~3 s with `output: {}`
+  and no reason anywhere in `getWorkflow`: step `jobs` are not serialized by the
+  orchestrator API (`blocks/workflow-failure.ts:19`), and no workflow-level field
+  carries one. **Cause NOT established** (no message exists to read); the 1:1
+  ratio for a frame the site would never send is the leading explanation.
+  A photoreal-person refusal is not excluded, but the Seedance refusal arrived
+  with a flag and a message, and this one carried neither.
+
+So each row now carries a FRAME rule, read from the handler:
+`frameSnapped` (Veo3, GeminiOmni 16:9|9:16; MiniMaxH3's five ratios — the still
+must already be one of them, refused on its header before upload),
+`frameFromFlag` (Seedance — `--aspect-ratio` required and must match the still),
+`frameFromProvider` (Kling, Vidu, HappyHorse — no ratio sent, provider decides,
+not checked). And a video step's `output.message` + `externalTOSViolation` are
+now read as the failure reason.
+
+**Which providers refuse photoreal people in the input image.** Seedance:
+CONFIRMED by the measured refusal above. Every other supported ecosystem:
+UNKNOWN — the server code states no such rule for any video engine
+(`provider-errors.ts` only brands and sanitises messages; no handler or graph
+mentions people), and no other provider policy is referenced in the code. Do
+not record any of them as permitting it.
+
+**🔴 THE KEY LISTS ARE A HAND-KEPT MIRROR AND DO NOT FAIL CLOSED.**
+`videoEcosystems` plus `unsupportedVideoEcosystems` mirror the video hub's
+branch keys in civitai/civitai
+`src/shared/form-graph/generation/video/hub.graph.ts:94-121` — checked at
+`0c378162b3` and re-checked unchanged at `317d279c09` (2026-12-05). A video
+engine added upstream after that is in NEITHER list: it is not refused, goes out
+as `txt2img`, and is re-pointed at an image ecosystem and billed — the original
+hazard. Re-check both lists against that file whenever upstream adds a video
+engine. The whatIf reply cannot close this at runtime: it echoes no workflow,
+output type or ecosystem (`orchestration-new.service.ts` `whatIfFromGraph`
+returns cost, transactions, ready, preparation and the substitution/warning
+records only).
+
+**What it does NOT cover:** a NEW video ecosystem is neither driven nor refused
+until listed (it goes out as `txt2img`, exactly the pre-change hazard); and
+Wan/LTXV are refused because their handlers emit `suppressOutput` intermediate
+steps the download path does not yet filter.
+
 ## The sibling defect, and the REFUSAL THAT WAS DRAFTED AND WITHDRAWN
 
 civitai/cli#342 is the same defect pointing the other way: on the same run a

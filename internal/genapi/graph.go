@@ -83,6 +83,19 @@ type Graph struct {
 	// same graph with no images at all.
 	Images []GraphImage `json:"images,omitempty"`
 
+	// Duration is a video clip's length in seconds — the `duration` node the
+	// video ecosystem graphs declare (civitai/civitai ->
+	// src/shared/form-graph/generation/video/*.graph.ts). It is a POINTER for
+	// item 14's reason: when the user passes no --duration the key must be
+	// ABSENT so the server applies the ecosystem's own default, never a Go zero
+	// that a slider def would silently snap to its minimum and bill.
+	//
+	// 🔴 It is only ever set on a video workflow, and only for an ecosystem whose
+	// graph declares the node: an undeclared key is deleted server-side with no
+	// diagnostic, so internal/cmd refuses --duration locally where the node does
+	// not exist rather than sending a value the server would drop.
+	Duration *int `json:"duration,omitempty"`
+
 	// Raw, when non-nil, IS the graph: MarshalJSON emits it VERBATIM and every
 	// typed field above is ignored. It is the `--input` passthrough.
 	//

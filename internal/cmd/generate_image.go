@@ -195,7 +195,7 @@ func decodeImageHeader(r io.Reader, what string) (int, int, string, error) {
 
 // resolveLocalImage reads a local file, extracts its dimensions and uploads it,
 // returning the graph entry that references the stored blob.
-func resolveLocalImage(ctx context.Context, deps generateDeps, src imageSource) (genapi.GraphImage, error) {
+func resolveLocalImage(ctx context.Context, deps generateDeps, src imageSource, check imageCheck) (genapi.GraphImage, error) {
 	what := fmt.Sprintf("--image %s", src.raw)
 
 	info, err := os.Stat(src.path)
@@ -227,6 +227,13 @@ func resolveLocalImage(ctx context.Context, deps generateDeps, src imageSource) 
 	if err != nil {
 		return genapi.GraphImage{}, asUsageError(err)
 	}
+	// The dimension check runs on the HEADER, before the upload: a refused
+	// frame stores nothing.
+	if check != nil {
+		if err := check(what, width, height); err != nil {
+			return genapi.GraphImage{}, err
+		}
+	}
 	if deps.uploadImage == nil {
 		return genapi.GraphImage{}, fmt.Errorf("%s: no image-upload seam is configured", what)
 	}
@@ -251,7 +258,7 @@ func resolveLocalImage(ctx context.Context, deps generateDeps, src imageSource) 
 // `400 Input image failed to download from URL`, and the CLI turning that into a
 // local error is the difference between a clear message and a mid-submit
 // failure).
-func resolveRemoteImage(ctx context.Context, deps generateDeps, src imageSource) (genapi.GraphImage, error) {
+func resolveRemoteImage(ctx context.Context, deps generateDeps, src imageSource, check imageCheck) (genapi.GraphImage, error) {
 	what := fmt.Sprintf("--image %s", src.raw)
 	if deps.downloadBlob == nil {
 		return genapi.GraphImage{}, fmt.Errorf("%s: no image-fetch seam is configured", what)
@@ -274,6 +281,11 @@ func resolveRemoteImage(ctx context.Context, deps generateDeps, src imageSource)
 	if err != nil {
 		return genapi.GraphImage{}, asUsageError(err)
 	}
+	if check != nil {
+		if err := check(what, width, height); err != nil {
+			return genapi.GraphImage{}, err
+		}
+	}
 	return genapi.GraphImage{URL: src.url, Width: width, Height: height}, nil
 }
 
@@ -282,6 +294,16 @@ func resolveRemoteImage(ctx context.Context, deps generateDeps, src imageSource)
 // A local path is uploaded; an https URL is passed through. Both paths carry
 // real width/height, because the server rejects an entry without them.
 func resolveImages(ctx context.Context, deps generateDeps, raws []string) ([]genapi.GraphImage, error) {
+	return resolveImagesChecked(ctx, deps, raws, nil)
+}
+
+// imageCheck vets an image's DIMENSIONS once its header is read and before it
+// is uploaded. `what` names the flag value for the error. nil checks nothing.
+type imageCheck func(what string, width, height int) error
+
+// resolveImagesChecked is resolveImages with a per-image dimension check — the
+// image-to-video frame rule (videoFrameCheck) is its one non-nil caller.
+func resolveImagesChecked(ctx context.Context, deps generateDeps, raws []string, check imageCheck) ([]genapi.GraphImage, error) {
 	if len(raws) == 0 {
 		return nil, nil
 	}
@@ -293,9 +315,9 @@ func resolveImages(ctx context.Context, deps generateDeps, raws []string) ([]gen
 		}
 		var img genapi.GraphImage
 		if src.isRemote() {
-			img, err = resolveRemoteImage(ctx, deps, src)
+			img, err = resolveRemoteImage(ctx, deps, src, check)
 		} else {
-			img, err = resolveLocalImage(ctx, deps, src)
+			img, err = resolveLocalImage(ctx, deps, src, check)
 		}
 		if err != nil {
 			return nil, err
