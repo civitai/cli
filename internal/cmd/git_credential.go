@@ -14,7 +14,6 @@ import (
 	"strings"
 
 	"github.com/civitai/cli/internal/appapi"
-	"github.com/civitai/cli/internal/auth"
 	"github.com/civitai/cli/internal/config"
 	"github.com/civitai/cli/pkg/civitai"
 	"github.com/spf13/cobra"
@@ -266,7 +265,7 @@ You do not normally run this yourself; git does.`,
 				_, _ = io.WriteString(cmd.OutOrStdout(), "quit=1\n")
 				return err
 			}
-			client := appapi.NewWithSource(cfg.BaseURL(), auth.New(cfg), "")
+			client := newAppAPIClient(cfg, "")
 			return runGitCredentialGet(context.Background(), cmd.InOrStdin(), cmd.OutOrStdout(), app, client.GetForgejoCloneInfo)
 		},
 	}

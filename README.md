@@ -1467,6 +1467,30 @@ civitai app search panorama --verbose   # stderr: which endpoint, and from where
   registry nor the search request follows a redirect to another host or from
   `https` to `http`. `CIVITAI_REGISTRY_URL` points it at another registry and
   `CIVITAI_NO_REGISTRY=1` turns it off ([Configuration](#configuration)).
+- **The same discovery serves the app catalog and app submit.** One read of the
+  registry caches every service it advertises. `app list` / `app view` read the
+  catalog at the `service/app-catalog@1` endpoint (fallback
+  `https://civitai.com/api/v1/apps`), and `app submit` / `app status` reach
+  `submit-version` and `submissions` under the `service/app-submit@1` endpoint
+  (fallback `https://civitai.com/api/v1/blocks`); with today's registry both
+  compose to exactly the URLs the CLI used before. Both carry your credential,
+  so a discovered endpoint is followed only if its host is exactly the CLI's
+  base host (`civitai.com`); any other host falls back. (`app search` sends no
+  credential and accepts any `https` host on `civitai.com`.) A catalog or
+  submissions request whose discovered endpoint answers a 5xx is retried once
+  at the fallback, and the rest of the run uses it; no HTTP answer is returned
+  as an error, since the fallback is the same host. A submit upload is never
+  retried: after a 5xx the endpoint is dropped for the rest of the run, but the
+  upload is not repeated, because the submission may already exist. Discovery
+  is used only on the default base: with `CIVITAI_BASE_URL` set, every route
+  stays on that base as before. `CIVITAI_SUBMIT_PATH` turns discovery off for
+  the `submit-version` upload only; `submissions` (`app status`, the submit
+  recovery check) and the `app doctor` rollout probe still resolve. A
+  discovered endpoint must be a bare base (a path, no query, no fragment). If
+  the registry cannot be read, it is not asked again for 5 minutes, by any
+  command.
+  `app withdraw` and `app dev-token` are not advertised by the registry and are
+  not discovered.
 
 ## App metrics
 
@@ -2007,7 +2031,7 @@ page are about the human output only.
 | Submit endpoint | — | `CIVITAI_SUBMIT_PATH` | `/api/v1/blocks/submit-version` |
 | Skip the update check | — | `CIVITAI_NO_UPDATE_CHECK` | unset (the check runs) |
 | dev-tunnel SSH endpoint | — | `CIVITAI_DEV_TUNNEL_ENDPOINT` | `sish.civitai.com:2224` |
-| Registry for service discovery (`app search`) | — | `CIVITAI_REGISTRY_URL` | `https://registry.civitai.com` |
+| Registry for service discovery (`app search`, the app catalog, app submit) | — | `CIVITAI_REGISTRY_URL` | `https://registry.civitai.com` |
 | Turn service discovery off (use the built-in endpoint) | — | `CIVITAI_NO_REGISTRY` (`1`/`true`/…) | unset (discovery runs) |
 | Disable colour | — | `NO_COLOR` (any non-empty value), `CIVITAI_NO_COLOR` (**boolean only**: `1`/`true`/…) | unset |
 | Force colour | — | `CLICOLOR_FORCE` (non-empty, not `0`), `CIVITAI_COLOR` (**boolean only**: `1`/`true`/…) | unset |

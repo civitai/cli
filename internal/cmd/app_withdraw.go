@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/civitai/cli/internal/appapi"
-	"github.com/civitai/cli/internal/auth"
 	"github.com/civitai/cli/internal/config"
 	"github.com/civitai/cli/internal/ui"
 	"github.com/civitai/cli/pkg/civitai"
@@ -151,7 +149,7 @@ without --yes REFUSES rather than deleting a listing silently.`,
 				return err
 			}
 
-			client := appapi.NewWithSource(cfg.BaseURL(), auth.New(cfg), "")
+			client := newAppAPIClient(cfg, "")
 			ctx := context.Background()
 
 			if err := client.WithdrawRequest(ctx, id); err != nil {

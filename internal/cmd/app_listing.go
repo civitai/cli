@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/civitai/cli/internal/appapi"
-	"github.com/civitai/cli/internal/auth"
 	"github.com/civitai/cli/internal/config"
 	"github.com/civitai/cli/internal/manifest"
 	"github.com/civitai/cli/internal/ui"
@@ -170,7 +169,7 @@ func newListingClient() (*appapi.Client, error) {
 	if cfg.Token() == "" {
 		return nil, civitai.Tag(civitai.ErrUnauthorized, fmt.Errorf("no token configured — run `civitai login` (or set CIVITAI_TOKEN)"))
 	}
-	return appapi.NewWithSource(cfg.BaseURL(), auth.New(cfg), ""), nil
+	return newAppAPIClient(cfg, ""), nil
 }
 
 // listingSlugResolveFailure is the prefix resolveListingSlug puts on a manifest

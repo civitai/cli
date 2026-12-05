@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"github.com/civitai/cli/internal/appapi"
-	"github.com/civitai/cli/internal/auth"
 	"github.com/civitai/cli/internal/config"
 	"github.com/civitai/cli/internal/ui"
 	"github.com/civitai/cli/pkg/civitai"
@@ -51,7 +50,7 @@ in that case this prints both ways to fix it.`,
 				return civitai.Tag(civitai.ErrUnauthorized, fmt.Errorf("no token configured — run `civitai login` (or set CIVITAI_TOKEN)"))
 			}
 
-			client := appapi.NewWithSource(cfg.BaseURL(), auth.New(cfg), "")
+			client := newAppAPIClient(cfg, "")
 			acct, err := client.GetBuzzAccount(context.Background())
 			if err != nil {
 				if errors.Is(err, appapi.ErrBuzzScope) {

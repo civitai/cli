@@ -82,7 +82,13 @@ func (m Metadata) CursorString() string {
 // this is an idempotent read, safe to replay. A non-2xx status is turned into a
 // clear error by the caller via readError.
 func (c *Client) getRaw(ctx context.Context, path string, q url.Values) (int, []byte, error) {
-	full := c.BaseURL + path
+	return c.getRawAt(ctx, c.BaseURL+path, path, q)
+}
+
+// getRawAt is getRaw against an absolute URL; path names the route in errors.
+// It exists for a service whose endpoint is resolved rather than BaseURL-
+// relative (the app catalog, apps.go).
+func (c *Client) getRawAt(ctx context.Context, full, path string, q url.Values) (int, []byte, error) {
 	if enc := q.Encode(); enc != "" {
 		full += "?" + enc
 	}

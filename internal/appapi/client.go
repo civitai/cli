@@ -52,6 +52,12 @@ type Client struct {
 	// the default because it is right today; the override is what makes being
 	// wrong tomorrow survivable.
 	AllowOversizeBody bool
+	// Services, when set, resolves the app-submit service's endpoint through
+	// the public registry for the submit-version and submissions routes (see
+	// appSubmitBase). A resolved endpoint REPLACES BaseURL for those routes, so
+	// set it only when BaseURL is the production default; nil keeps every route
+	// on BaseURL. Every other route stays BaseURL-relative either way.
+	Services civitai.ServiceResolver
 }
 
 // New builds a Client with sane defaults from a static token (personal API key

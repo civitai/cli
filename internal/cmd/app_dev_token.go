@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/civitai/cli/internal/appapi"
-	"github.com/civitai/cli/internal/auth"
 	"github.com/civitai/cli/internal/config"
 	"github.com/civitai/cli/internal/manifest"
 	"github.com/civitai/cli/internal/scaffold"
@@ -600,7 +599,7 @@ func newAppDevTokenCmd() *cobra.Command {
 			// govern when none are sent.
 			manifestScopes := manifest.LoadScopes(".")
 
-			client := appapi.NewWithSource(cfg.BaseURL(), auth.New(cfg), "")
+			client := newAppAPIClient(cfg, "")
 			errOut := cmd.ErrOrStderr()
 
 			// --spend is the EXPLICIT affirmation that this token may spend real

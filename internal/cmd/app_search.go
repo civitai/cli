@@ -8,18 +8,16 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"path/filepath"
 	"strings"
 	"text/tabwriter"
 	"time"
 
-	"github.com/civitai/cli/internal/config"
 	"github.com/civitai/cli/internal/registry"
 	"github.com/spf13/cobra"
 )
 
 // appSearchURN is the app-search service as the registry advertises it.
-const appSearchURN = "urn:apps.civitai.com:service/app-search@1"
+const appSearchURN = registry.URNAppSearch
 
 // appSearchFallbackURL is the endpoint used whenever registry discovery does
 // not produce a valid one (disabled, unreachable, timed out, malformed, missing,
@@ -38,20 +36,13 @@ const appSearchTimeout = 30 * time.Second
 // appSearchKinds are the values the service documents for `kind`.
 var appSearchKinds = []string{appKindOnsite, appKindOffsite}
 
-// registryCacheName is the resolver's on-disk cache, a sibling of config.yaml.
-const registryCacheName = "registry-cache.json"
-
 // newAppSearchResolver and appSearchTransport are seams: tests point them at
 // local servers. Production uses the config dir for the cache and the default
 // transport. The search client is always registry.NewHTTPClient, so its
 // redirect policy (same host, no https->http) holds under test too.
 var (
 	newAppSearchResolver = func() *registry.Resolver {
-		cachePath := ""
-		if dir, err := config.Dir(); err == nil {
-			cachePath = filepath.Join(dir, registryCacheName)
-		}
-		return registry.New(cachePath)
+		return registry.New(registryCachePath())
 	}
 	appSearchTransport http.RoundTripper
 )

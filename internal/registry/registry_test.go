@@ -41,8 +41,10 @@ func server(t *testing.T, status int, body string, hold bool) (*httptest.Server,
 		if got := r.URL.Query().Get("schema"); got != ServiceSchema {
 			t.Errorf("schema = %q", got)
 		}
-		if got := r.URL.Query().Get("urn"); got != testURN {
-			t.Errorf("urn = %q", got)
+		// One subscribe serves every URN: the whole schema is read, so the
+		// request names no urn.
+		if r.URL.Query().Has("urn") {
+			t.Errorf("urn = %q, want no urn filter", r.URL.Query().Get("urn"))
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(status)
@@ -122,9 +124,12 @@ func TestEndpointFallsBack(t *testing.T) {
 			if !strings.Contains(got.Reason, tc.reason) {
 				t.Errorf("reason %q does not name %q", got.Reason, tc.reason)
 			}
-			// A fallback is never cached.
-			if _, err := os.Stat(r.CachePath); !os.IsNotExist(err) {
-				t.Errorf("cache written on fallback (stat err %v)", err)
+			// A rejected or missing endpoint is never cached. (A successful
+			// subscribe still caches the snapshot's OTHER valid entities, and
+			// a failed read leaves a negative marker; neither is an entry for
+			// this URN.)
+			if e, ok := r.readCache().Entries[testURN]; ok {
+				t.Errorf("fallback cached an entry for %s: %+v", testURN, e)
 			}
 		})
 	}
@@ -273,7 +278,7 @@ func TestForgetDropsOnlyThatURN(t *testing.T) {
 	srv, n := server(t, 200, upsert(testURN, liveEndpoint)+liveEvent, false)
 	r := resolver(t, srv.URL)
 	now := time.Now()
-	r.store("urn:other", "https://other.civitai.com/x", now)
+	r.storeSnapshot(map[string]entState{"urn:other": {endpoint: "https://other.civitai.com/x", schemaOK: true}}, now)
 	if got := r.Endpoint(context.Background(), ServiceSchema, testURN, testFallback); got.Source != SourceRegistry {
 		t.Fatalf("first: %+v", got)
 	}
