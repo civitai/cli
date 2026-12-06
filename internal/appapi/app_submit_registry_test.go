@@ -364,3 +364,32 @@ func TestAppSubmitOnANonProductionBaseNeverLeavesIt(t *testing.T) {
 		}
 	}
 }
+
+// TestSubmitVersionCancelledContextIsNotFailedOver: a transport error while
+// the caller's context is cancelled (Ctrl-C mid-dial) says nothing about the
+// endpoint, so the submit does not fail it over; nor is it replayed.
+func TestSubmitVersionCancelledContextIsNotFailedOver(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rig := newSubmitRig(t)
+	rig.movedDo = "nodial"
+	rig.onDial = cancel
+	c := rig.clientFor("https://"+movedSubmitHost+"/api/v1/blocks", "")
+	if _, err := c.SubmitVersion(ctx, []byte("zip"), "s", "1.0.0", Provenance{}); err == nil {
+		t.Fatal("a failed submit was reported as success")
+	}
+	if len(rig.services.failedOver) != 0 {
+		t.Errorf("FailOver calls = %v, want 0", rig.services.failedOver)
+	}
+	if n := rig.dials["civitai.com:443"]; n != 0 {
+		t.Errorf("the fixed host was dialled %d times, want 0", n)
+	}
+	// Control: the same failure with a live context IS failed over.
+	rig2 := newSubmitRig(t)
+	rig2.movedDo = "nodial"
+	c2 := rig2.clientFor("https://"+movedSubmitHost+"/api/v1/blocks", "")
+	_, _ = c2.SubmitVersion(context.Background(), []byte("zip"), "s", "1.0.0", Provenance{})
+	if len(rig2.services.failedOver) != 1 {
+		t.Errorf("control: FailOver calls = %v, want 1", rig2.services.failedOver)
+	}
+}

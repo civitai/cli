@@ -261,9 +261,11 @@ func TestLiveFixtureNegativeControls(t *testing.T) {
 		"attached payload": {func(e map[string]any) {
 			s := signingOf(e)
 			raw, _ := json.Marshal(e)
-			var fields map[string]json.RawMessage
-			_ = json.Unmarshal(raw, &fields)
-			p, err := signingPayload(target, fields, s["seq"].(string))
+			v, err := parseIJSON(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, err := signingPayload(target, v.(map[string]any), s["seq"].(string))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -336,6 +338,7 @@ type signOpts struct {
 	alg, iss, kid string
 	priv          ed25519.PrivateKey
 	seq           string
+	schemas       []any                     // default: [ServiceSchema]
 	tamper        func(body map[string]any) // applied AFTER signing
 }
 
@@ -359,9 +362,12 @@ func signedUpsert(t *testing.T, urn, endpoint string, o signOpts) string {
 	if o.seq == "" {
 		o.seq = "2026-12-01T00:00:00.000Z"
 	}
+	if o.schemas == nil {
+		o.schemas = []any{ServiceSchema}
+	}
 	body := map[string]any{"kind": "catalog", "endpoint": endpoint, "n": json.Number("4.50")}
 	payload, err := canonicalize(map[string]any{
-		"urn": urn, "schemas": []any{ServiceSchema}, "rev": "r1", "body": body, "seq": o.seq,
+		"urn": urn, "schemas": o.schemas, "rev": "r1", "body": body, "seq": o.seq,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -373,7 +379,7 @@ func signedUpsert(t *testing.T, urn, endpoint string, o signOpts) string {
 		o.tamper(body)
 	}
 	ent := map[string]any{
-		"urn": urn, "schemas": []any{ServiceSchema}, "rev": "r1", "body": body,
+		"urn": urn, "schemas": o.schemas, "rev": "r1", "body": body,
 		"meta": map[string]any{"signing": map[string]any{"seq": o.seq, "jws": h + ".." + base64.RawURLEncoding.EncodeToString(sig)}},
 	}
 	b, err := json.Marshal(map[string]any{"entity": ent, "cursor": ""})
@@ -471,7 +477,7 @@ func TestSeqRollbackIsRefused(t *testing.T) {
 	if ep, src, _ := r.ResolveCredentialed(ctx, URNAppCatalog, "https://civitai.com"); ep != newEP || src != "registry" {
 		t.Fatalf("v2: %q %q", ep, src)
 	}
-	if got := r.readCache().Seqs[URNAppCatalog]; got != "2026-12-02T00:00:00.000Z" {
+	if got := r.readSeqs()[URNAppCatalog]; got != "2026-12-02T00:00:00.000Z" {
 		t.Fatalf("accepted seq persisted = %q", got)
 	}
 
@@ -494,7 +500,7 @@ func TestSeqRollbackIsRefused(t *testing.T) {
 	if e := r3.readCache().Entries[URNAppCatalog]; e.Status != StatusInvalid || !strings.Contains(e.Reason, "lower than") {
 		t.Errorf("rolled-back entry: %+v, want invalid: seq lower", e)
 	}
-	if got := r3.readCache().Seqs[URNAppCatalog]; got != "2026-12-02T00:00:00.000Z" {
+	if got := r3.readSeqs()[URNAppCatalog]; got != "2026-12-02T00:00:00.000Z" {
 		t.Errorf("accepted seq moved back to %q", got)
 	}
 }
@@ -542,8 +548,8 @@ func TestKeysAreHeldPerProcessAndRefetchedForUnknownKid(t *testing.T) {
 	if strings.Contains(string(b), `"keys"`) || strings.Contains(string(b), "OKP") {
 		t.Errorf("keys were persisted to the cache file: %s", b)
 	}
-	if !strings.Contains(string(b), `"seqs"`) {
-		t.Errorf("CONTROL: accepted seqs were not persisted: %s", b)
+	if len(r.readSeqs()) == 0 {
+		t.Error("CONTROL: accepted seqs were not persisted")
 	}
 	if e := fetch(netResolver(t, net, r.CachePath)); e.status != StatusVerified || net.count(jwksPath) != 3 {
 		t.Errorf("next process: %+v jwks=%d; want a key fetch", e, net.count(jwksPath))
@@ -701,5 +707,147 @@ func TestKeyFetchFailureOnlyMeansNotVerified(t *testing.T) {
 				t.Error("followed a jwks_uri off the signer's host")
 			}
 		})
+	}
+}
+
+// injectBeforeMeta inserts extra (a `,"Key":value` fragment) into the entity
+// of urn in an SSE snapshot, just before its "meta" member — textually, so
+// the result can hold what encoding/json would never write: a case variant
+// of a member, or a duplicate one.
+func injectBeforeMeta(t *testing.T, sse, urn, extra string) string {
+	t.Helper()
+	var out strings.Builder
+	n := 0
+	for _, line := range strings.SplitAfter(sse, "\n") {
+		if strings.HasPrefix(line, "data: ") && strings.Contains(line, `"urn":"`+urn+`"`) {
+			i := strings.Index(line, `,"meta":{"signing"`)
+			if i < 0 {
+				t.Fatalf("no meta in the %s line", urn)
+			}
+			line = line[:i] + extra + line[i:]
+			n++
+		}
+		out.WriteString(line)
+	}
+	if n != 1 {
+		t.Fatalf("injected into %d lines, want 1", n)
+	}
+	return out.String()
+}
+
+// TestCaseVariantMembersCannotSteerASignedEntity is the parse-differential
+// regression: the endpoint, schemas and urn the resolver uses must be the
+// exact-key members the signature covers. A relay that appends a case
+// variant ("Body", "Schemas") or a duplicate member must not leave the entity
+// verified while steering resolution — the entity is invalid, and a
+// credentialed lookup never gets the injected endpoint.
+func TestCaseVariantMembersCannotSteerASignedEntity(t *testing.T) {
+	const evil = "https://evil.civitai.com/catalog"
+	ctx := context.Background()
+	orig := readTestdata(t, "apps-service-snapshot.sse")
+	for name, extra := range map[string]string{
+		"Body case variant":      `,"Body":{"endpoint":"` + evil + `"}`,
+		"BODY case variant":      `,"BODY":{"endpoint":"` + evil + `"}`,
+		"body duplicate":         `,"body":{"endpoint":"` + evil + `"}`,
+		"Schemas case variant":   `,"Schemas":["` + ServiceSchema + `","urn:schema:x@v1"]`,
+		"URN case variant":       `,"URN":"urn:apps.civitai.com:service/app-submit@1"`,
+		"long-s schemas variant": `,"ſchemas":["` + ServiceSchema + `"]`,
+		"Endpoint inside body?":  `,"bOdY":{"Endpoint":"` + evil + `"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			net := liveNet(t, injectBeforeMeta(t, orig, URNAppCatalog, extra))
+			r := netResolver(t, net, "")
+			snap, err := r.fetch(ctx, ServiceSchema)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if e := snap[URNAppCatalog]; e.status == StatusVerified || e.endpoint == evil {
+				t.Errorf("injected entity: status %q endpoint %q; want not verified and not the injected endpoint", e.status, e.endpoint)
+			}
+			if ep, _, _ := r.ResolveCredentialed(ctx, URNAppCatalog, "https://civitai.com"); ep == evil || !strings.HasPrefix(ep, "https://civitai.com/") {
+				t.Errorf("credentialed resolved %q; want a civitai.com base-host URL", ep)
+			}
+			if ep, _, _ := r.Resolve(ctx, URNAppCatalog); ep == evil {
+				t.Errorf("anonymous resolved the injected endpoint %q", ep)
+			}
+			// The entity is refused outright, not merely left without an endpoint.
+			if res := r.Endpoint(ctx, ServiceSchema, URNAppCatalog, "fb"); res.Source != SourceFallback || !strings.Contains(res.Reason, "is refused") {
+				t.Errorf("Endpoint: %+v; want a fallback saying the entity is refused", res)
+			}
+			// Control: every other entity of the same snapshot verifies.
+			for _, urn := range liveAppsURNs {
+				if urn != URNAppCatalog && snap[urn].status != StatusVerified {
+					t.Errorf("control %s: %q (%s)", urn, snap[urn].status, snap[urn].reason)
+				}
+			}
+		})
+	}
+	t.Run("unmodified (control)", func(t *testing.T) {
+		r := netResolver(t, liveNet(t, orig), "")
+		snap, err := r.fetch(ctx, ServiceSchema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e := snap[URNAppCatalog]; e.status != StatusVerified || e.endpoint != "https://civitai.com/api/v1/apps" {
+			t.Errorf("%q %q (%s)", e.status, e.endpoint, e.reason)
+		}
+	})
+}
+
+// TestInjectedSchemasCannotAdmitAnEntity: an entity SIGNED without the service
+// schema, with a "Schemas" case variant naming it appended, must not resolve
+// — under either schema list — off the base host.
+func TestInjectedSchemasCannotAdmitAnEntity(t *testing.T) {
+	const sibling = "https://catalog-5d1e.civitai.com/api/v1/apps"
+	up := signedUpsert(t, URNAppCatalog, sibling, signOpts{schemas: []any{"urn:schema:apps.civitai.com:other@v1"}})
+	// After every exact member (encoding/json sorts them; "urn" is last), so a
+	// case-insensitive last-match-wins decode would take it.
+	i := strings.LastIndex(up, "}}\n")
+	if i < 0 || !strings.Contains(up[:i], `"urn":"`+URNAppCatalog+`"`) {
+		t.Fatal("unexpected upsert shape")
+	}
+	up = up[:i] + `,"Schemas":["` + ServiceSchema + `"]` + up[i:]
+	body := up + liveEvent
+	r := netResolver(t, signedNet(t, func() string { return body }), "")
+	if ep, src, _ := r.ResolveCredentialed(context.Background(), URNAppCatalog, "https://civitai.com"); ep == sibling || src != "fallback" {
+		t.Errorf("credentialed: %q %q; want the fallback", ep, src)
+	}
+}
+
+// TestSeqHistorySurvivesAnOlderCLIRewritingTheCache: the accepted seqs live in
+// their own file, so a cache file rewritten whole by a binary that does not
+// know them (simulated: the cache rewritten with only entries) keeps the
+// history — and an older signed version is still refused afterwards.
+func TestSeqHistorySurvivesAnOlderCLIRewritingTheCache(t *testing.T) {
+	const (
+		newEP = "https://catalog-new.civitai.com/api/v1/apps"
+		oldEP = "https://catalog-old.civitai.com/api/v1/apps"
+	)
+	ctx := context.Background()
+	body := signedUpsert(t, URNAppCatalog, newEP, signOpts{seq: "2026-12-02T00:00:00.000Z"}) + liveEvent
+	net := signedNet(t, func() string { return body })
+	r := netResolver(t, net, "")
+	if ep, _, _ := r.ResolveCredentialed(ctx, URNAppCatalog, "https://civitai.com"); ep != newEP {
+		t.Fatalf("v2: %q", ep)
+	}
+	// An older CLI rewrites the cache file whole, knowing only its own members.
+	old := fmt.Sprintf(`{"entries":{%q:{"endpoint":%q,"registry":%q,"fetched_at":"2000-01-01T00:00:00Z"}}}`,
+		URNAppCatalog, newEP, r.BaseURL)
+	if err := os.WriteFile(r.CachePath, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(r.CachePath); strings.Contains(string(b), "2026-12-02") {
+		t.Fatal("CONTROL: the rewritten cache still holds the seq")
+	}
+	if got := r.readSeqs()[URNAppCatalog]; got != "2026-12-02T00:00:00.000Z" {
+		t.Errorf("seq history after the rewrite = %q", got)
+	}
+	body = signedUpsert(t, URNAppCatalog, oldEP, signOpts{seq: "2026-12-01T00:00:00.000Z"}) + liveEvent
+	r2 := netResolver(t, net, r.CachePath)
+	if ep, src, _ := r2.ResolveCredentialed(ctx, URNAppCatalog, "https://civitai.com"); ep != "https://civitai.com/api/v1/apps" || src != "fallback" {
+		t.Errorf("rolled-back version after the rewrite: %q %q; want the fallback", ep, src)
+	}
+	if e := r2.readCache().Entries[URNAppCatalog]; e.Status != StatusInvalid || !strings.Contains(e.Reason, "lower than") {
+		t.Errorf("entry %+v; want invalid: seq lower", e)
 	}
 }

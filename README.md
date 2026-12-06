@@ -1480,7 +1480,9 @@ civitai app search panorama --verbose   # stderr: which endpoint, and from where
   extension: an Ed25519 JWS by the entry's own namespace, keys read from
   `https://<namespace>/.well-known/oauth-protected-resource`); any other host
   falls back. An unsigned entry, or one whose signature or key fetch fails,
-  never breaks a command — it is only not followed off the base host. (`app
+  never breaks a command — it is only not followed off the base host. The
+  newest signed version seen of each entry is kept in `registry-seqs.json`
+  beside the cache, so an older signed version is refused later. (`app
   search` sends no credential and accepts any `https` host on `civitai.com`.) A
   catalog or submissions request whose discovered endpoint answers a 5xx — or,
   on a host other than the fallback's, gives no HTTP answer at all — is retried

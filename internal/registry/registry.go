@@ -147,7 +147,7 @@ type Resolver struct {
 	failErr error
 	down    map[string]bool
 	// keys are signers' key sets, held for the process; seqs the highest seq
-	// accepted per URN, loaded from and saved to the disk cache (signing.go).
+	// accepted per URN, loaded from and saved to the seqs file (seqsPath).
 	keys map[string]jwksEntry
 	seqs map[string]string
 }
@@ -161,8 +161,12 @@ type entState struct {
 	status SigStatus
 	seq    string
 	reason string
-	// fields are the entity's raw members, kept only until it is verified.
-	fields map[string]json.RawMessage
+	// obj is the parsed entity, kept only until it is verified.
+	obj map[string]any
+	// bad, when set, says why the entity could not be parsed safely (a
+	// member duplicated or colliding with another after case folding, or not
+	// I-JSON): it is invalid and never resolves.
+	bad string
 }
 
 // New builds a Resolver with the defaults, applying the EnvBaseURL and
@@ -399,6 +403,9 @@ func lookup(snap map[string]entState, schema, urn string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("registry does not advertise %s", urn)
 	}
+	if e.bad != "" {
+		return "", fmt.Errorf("registry entity %s is refused: %s", urn, e.bad)
+	}
 	if !e.schemaOK {
 		return "", fmt.Errorf("registry entity %s does not carry schema %s", urn, schema)
 	}
@@ -452,15 +459,68 @@ func (r *Resolver) validate(ep string) error {
 	return fmt.Errorf("endpoint host %q is not on an allowed suffix (%s)", host, strings.Join(r.AllowedHostSuffixes, ", "))
 }
 
-// sseEntity is the part of an upsert's entity this consumer resolves from.
-// The signature is checked over the entity's raw members (entState.fields),
-// parsed separately, so nothing here decides what was signed.
-type sseEntity struct {
-	URN     string   `json:"urn"`
-	Schemas []string `json:"schemas"`
-	Body    struct {
-		Endpoint string `json:"endpoint"`
-	} `json:"body"`
+// parseEntity reads an upsert's entity ONCE, by exact member name, into the
+// values both resolution (urn, schemas, body.endpoint) and the signature
+// (signing.go) use — so no member can be read one way to verify and another
+// way to resolve. encoding/json's struct decoding matches member names
+// case-insensitively, last match winning: a relay appending "Body" after a
+// signed "body" would steer a struct-decoded endpoint while the signature still
+// covered the original. So nothing that influences resolution is decoded into
+// a struct, and an entity whose own members, or whose body's members, are
+// duplicated or collide after case folding is marked bad: invalid, and never
+// resolved. ok is false when raw holds no entity object with a string urn.
+func parseEntity(raw json.RawMessage, schema string) (urn string, e entState, ok bool) {
+	v, err := parseIJSON(raw)
+	if err != nil {
+		// Not I-JSON (a duplicate member, invalid UTF-8, …): find the urn the
+		// same exact way, only to mark that URN bad.
+		var m map[string]json.RawMessage
+		if json.Unmarshal(raw, &m) != nil || json.Unmarshal(m["urn"], &urn) != nil || urn == "" {
+			return "", entState{}, false
+		}
+		return urn, entState{bad: "entity is not I-JSON: " + err.Error()}, true
+	}
+	obj, isObj := v.(map[string]any)
+	if !isObj {
+		return "", entState{}, false
+	}
+	if urn, _ = obj["urn"].(string); urn == "" {
+		return "", entState{}, false
+	}
+	if k := foldCollision(obj); k != "" {
+		return urn, entState{bad: fmt.Sprintf("entity members collide after case folding (%q)", k)}, true
+	}
+	body, _ := obj["body"].(map[string]any)
+	if k := foldCollision(body); k != "" {
+		return urn, entState{bad: fmt.Sprintf("body members collide after case folding (%q)", k)}, true
+	}
+	e.endpoint, _ = body["endpoint"].(string)
+	schemas, _ := obj["schemas"].([]any)
+	for _, s := range schemas {
+		if s == schema {
+			e.schemaOK = true
+		}
+	}
+	e.obj = obj
+	return urn, e, true
+}
+
+// foldCollision returns a member name of m that equals another one under
+// Unicode case folding (strings.EqualFold, which folds as encoding/json
+// does, Kelvin sign and long s included), or "".
+func foldCollision(m map[string]any) string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	for i := range keys {
+		for j := i + 1; j < len(keys); j++ {
+			if strings.EqualFold(keys[i], keys[j]) {
+				return keys[i]
+			}
+		}
+	}
+	return ""
 }
 
 // fetch subscribes to schema, reads the snapshot up to `live`, and returns
@@ -536,31 +596,22 @@ func (r *Resolver) fetch(parent context.Context, schema string) (map[string]entS
 		}
 		switch ev {
 		case "upsert":
-			var d struct {
-				Entity *sseEntity `json:"entity"`
-			}
-			var raw struct {
-				Entity map[string]json.RawMessage `json:"entity"`
-			}
-			if err := json.Unmarshal([]byte(payload), &d); err != nil || d.Entity == nil {
-				return nil, fmt.Errorf("registry sent a malformed upsert")
-			}
-			if err := json.Unmarshal([]byte(payload), &raw); err != nil {
-				return nil, fmt.Errorf("registry sent a malformed upsert")
-			}
-			snap[d.Entity.URN] = entState{
-				endpoint: d.Entity.Body.Endpoint,
-				schemaOK: contains(d.Entity.Schemas, schema),
-				fields:   raw.Entity,
-			}
-		case "delete":
-			var d struct {
-				URN string `json:"urn"`
-			}
+			var d map[string]json.RawMessage
 			if err := json.Unmarshal([]byte(payload), &d); err != nil {
+				return nil, fmt.Errorf("registry sent a malformed upsert")
+			}
+			urn, e, ok := parseEntity(d["entity"], schema)
+			if !ok {
+				return nil, fmt.Errorf("registry sent a malformed upsert")
+			}
+			snap[urn] = e
+		case "delete":
+			var d map[string]json.RawMessage
+			var urn string
+			if err := json.Unmarshal([]byte(payload), &d); err != nil || json.Unmarshal(d["urn"], &urn) != nil {
 				return nil, fmt.Errorf("registry sent a malformed delete")
 			}
-			delete(snap, d.URN)
+			delete(snap, urn)
 		case "live":
 			cancel() // the stream is done; verification has its own budget
 			r.verifySnapshot(parent, snap)
@@ -611,9 +662,6 @@ type cacheFile struct {
 	// Negative records a registry read that failed, so later processes do not
 	// each spend the bounded wait on it again until NegativeTTL has passed.
 	Negative *negativeEntry `json:"negative,omitempty"`
-	// Seqs is the highest seq accepted per URN. It outlives the entries' TTL
-	// and Forget.
-	Seqs map[string]string `json:"seqs,omitempty"`
 }
 
 // negativeEntry is a failed registry read.
@@ -707,18 +755,11 @@ func (r *Resolver) storeSnapshot(snap map[string]entState, now time.Time) {
 		}
 		c.Entries[urn] = ce
 	}
-	if len(r.seqs) > 0 && c.Seqs == nil {
-		c.Seqs = map[string]string{}
-	}
-	for urn, s := range r.seqs {
-		if s > c.Seqs[urn] {
-			c.Seqs[urn] = s
-		}
-	}
 	if c.Negative != nil && c.Negative.Registry == r.BaseURL {
 		c.Negative = nil
 	}
 	r.writeCache(c)
+	r.storeSeqs()
 }
 
 // Forget drops urn's cached endpoint, so the next Endpoint call asks the
@@ -740,15 +781,75 @@ func (r *Resolver) Forget(urn string) {
 
 // writeCache writes c atomically (temp + rename); a failed write is ignored.
 func (r *Resolver) writeCache(c cacheFile) {
-	b, err := json.Marshal(c)
+	writeJSONAtomic(r.CachePath, c)
+}
+
+// seqsFileName is the file, beside the cache, holding the highest seq
+// accepted per URN. It is a SEPARATE file because the cache file is rewritten
+// whole by every CLI version that reads the registry — including ones older
+// than signature verification, which would drop a member they do not know —
+// and the rollback check (signing.go, step 4) is only as good as the history
+// it keeps. No older binary writes this file.
+const seqsFileName = "registry-seqs.json"
+
+// seqsFile is the seqs file's content.
+type seqsFile struct {
+	Seqs map[string]string `json:"seqs"`
+}
+
+// seqsPath is the seqs file's path, "" when there is no cache.
+func (r *Resolver) seqsPath() string {
+	if r.CachePath == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(r.CachePath), seqsFileName)
+}
+
+// readSeqs returns the persisted accepted seqs (none when unreadable).
+func (r *Resolver) readSeqs() map[string]string {
+	var f seqsFile
+	if p := r.seqsPath(); p != "" {
+		if b, err := os.ReadFile(p); err == nil && json.Unmarshal(b, &f) == nil {
+			return f.Seqs
+		}
+	}
+	return nil
+}
+
+// storeSeqs merges the in-memory accepted seqs into the seqs file (a seq only
+// ever grows) and writes it atomically when anything grew.
+func (r *Resolver) storeSeqs() {
+	p := r.seqsPath()
+	if p == "" || len(r.seqs) == 0 {
+		return
+	}
+	cur := r.readSeqs()
+	if cur == nil {
+		cur = map[string]string{}
+	}
+	grew := false
+	for urn, s := range r.seqs {
+		if s > cur[urn] {
+			cur[urn], grew = s, true
+		}
+	}
+	if grew {
+		writeJSONAtomic(p, seqsFile{Seqs: cur})
+	}
+}
+
+// writeJSONAtomic writes v as JSON to path atomically (temp + rename); a
+// failed write is ignored.
+func writeJSONAtomic(path string, v any) {
+	b, err := json.Marshal(v)
 	if err != nil {
 		return
 	}
-	dir := filepath.Dir(r.CachePath)
+	dir := filepath.Dir(path)
 	if os.MkdirAll(dir, 0o700) != nil {
 		return
 	}
-	tmp, err := os.CreateTemp(dir, ".registry-cache-*.json.tmp")
+	tmp, err := os.CreateTemp(dir, "."+strings.TrimSuffix(filepath.Base(path), ".json")+"-*.json.tmp")
 	if err != nil {
 		return
 	}
@@ -761,5 +862,5 @@ func (r *Resolver) writeCache(c cacheFile) {
 	if tmp.Close() != nil {
 		return
 	}
-	_ = os.Rename(name, r.CachePath)
+	_ = os.Rename(name, path)
 }

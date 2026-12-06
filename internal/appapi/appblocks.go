@@ -683,11 +683,12 @@ func (c *Client) appSubmitBase(ctx context.Context) (base string, resolved bool)
 // submitPostDown reports whether the submit-version POST's outcome says the
 // app-submit endpoint is failing, so it is failed over (cache dropped, the rest
 // of the run uses the fallback): a 5xx, or ANY transport error — no HTTP
-// answer. Failing over is not a replay: the POST is never sent twice. (The
-// idempotent submissions GET uses civitai.ResolvedEndpointDown instead, which
-// also decides its one retry.)
-func submitPostDown(status int, err error) bool {
-	return (err == nil && status >= 500) || (status == 0 && civitai.IsTransportError(err))
+// answer — unless ctx itself is cancelled or past its deadline, which says
+// nothing about the endpoint. Failing over is not a replay: the POST is never
+// sent twice. (The idempotent submissions GET uses
+// civitai.ResolvedEndpointDown instead, which also decides its one retry.)
+func submitPostDown(ctx context.Context, status int, err error) bool {
+	return (err == nil && status >= 500) || (status == 0 && ctx.Err() == nil && civitai.IsTransportError(err))
 }
 
 // submitTimeout governs the submit-version upload specifically. A submit
@@ -1229,7 +1230,7 @@ func (c *Client) SubmitVersion(ctx context.Context, zipBytes []byte, slug, versi
 	// always was. A transport failure (no HTTP answer) is failed over the same
 	// way — the endpoint may be a verified sibling host that is down — but the
 	// POST is still not replayed, and the error below is returned unchanged.
-	if resolved && submitPostDown(status, err) {
+	if resolved && submitPostDown(ctx, status, err) {
 		c.Services.FailOver(AppSubmitURN)
 	}
 	if err != nil {

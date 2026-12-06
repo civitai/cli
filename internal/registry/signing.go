@@ -122,28 +122,23 @@ type verifyPass struct {
 	fetched map[string]error // iss → outcome of this pass's network fetch
 }
 
-// verifyEntity checks one entity's signature. fields are its raw top-level
-// members; accepted is the highest seq already accepted for its URN ("" none).
-func (p *verifyPass) verifyEntity(urn string, fields map[string]json.RawMessage, accepted string) sigResult {
-	var meta struct {
-		Signing json.RawMessage `json:"signing"`
-	}
-	if m, ok := fields["meta"]; ok && string(m) != "null" {
-		if err := json.Unmarshal(m, &meta); err != nil {
-			return sigResult{status: StatusUnsigned, reason: "meta is not an object"}
-		}
-	}
-	if len(meta.Signing) == 0 || string(meta.Signing) == "null" {
+// verifyEntity checks one entity's signature. obj is the entity as
+// parseEntity parsed it (exact member names — the same values resolution
+// reads); accepted is the highest seq already accepted for its URN ("" none).
+func (p *verifyPass) verifyEntity(urn string, obj map[string]any, accepted string) sigResult {
+	meta, _ := obj["meta"].(map[string]any)
+	if meta == nil || meta["signing"] == nil {
 		return sigResult{status: StatusUnsigned, reason: "no meta.signing"}
 	}
-	var sg struct {
-		Seq *string `json:"seq"`
-		JWS *string `json:"jws"`
+	sg, ok := meta["signing"].(map[string]any)
+	if !ok {
+		return invalid("meta.signing is not an object")
 	}
-	if err := json.Unmarshal(meta.Signing, &sg); err != nil || sg.Seq == nil || sg.JWS == nil || *sg.Seq == "" {
+	seq, ok1 := sg["seq"].(string)
+	jws, ok2 := sg["jws"].(string)
+	if !ok1 || !ok2 || seq == "" {
 		return invalid("meta.signing needs a string seq and jws")
 	}
-	seq, jws := *sg.Seq, *sg.JWS
 
 	// The compact JWS, payload detached: header..signature.
 	parts := strings.Split(jws, ".")
@@ -157,8 +152,9 @@ func (p *verifyPass) verifyEntity(urn string, fields map[string]json.RawMessage,
 	if err != nil {
 		return invalid("jws header is not base64url")
 	}
-	var hdr map[string]json.RawMessage
-	if err := json.Unmarshal(hdrBytes, &hdr); err != nil {
+	hv, err := parseIJSON(hdrBytes)
+	hdr, isObj := hv.(map[string]any)
+	if err != nil || !isObj {
 		return invalid("jws header is not a JSON object")
 	}
 	// crit and b64 change how the JWS must be processed; this verifier
@@ -169,10 +165,7 @@ func (p *verifyPass) verifyEntity(urn string, fields map[string]json.RawMessage,
 		}
 	}
 	str := func(k string) string {
-		var s string
-		if json.Unmarshal(hdr[k], &s) != nil {
-			return ""
-		}
+		s, _ := hdr[k].(string)
 		return s
 	}
 	alg, iss, kid := str("alg"), strings.ToLower(str("iss")), str("kid")
@@ -201,7 +194,7 @@ func (p *verifyPass) verifyEntity(urn string, fields map[string]json.RawMessage,
 	}
 
 	// 3 (built first: a payload that cannot be rebuilt costs no key fetch).
-	payload, err := signingPayload(urn, fields, seq)
+	payload, err := signingPayload(urn, obj, seq)
 	if err != nil {
 		return invalid("cannot rebuild the signed payload: %v", err)
 	}
@@ -225,16 +218,12 @@ func (p *verifyPass) verifyEntity(urn string, fields map[string]json.RawMessage,
 
 // signingPayload is the RFC 8785 JSON of {urn, schemas, rev, body, seq},
 // rebuilt from the entity's parsed members.
-func signingPayload(urn string, fields map[string]json.RawMessage, seq string) ([]byte, error) {
+func signingPayload(urn string, obj map[string]any, seq string) ([]byte, error) {
 	p := map[string]any{"seq": seq}
 	for _, k := range []string{"urn", "schemas", "rev", "body"} {
-		raw, ok := fields[k]
+		v, ok := obj[k]
 		if !ok {
 			return nil, fmt.Errorf("entity has no %s", k)
-		}
-		v, err := parseIJSON(raw)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %v", k, err)
 		}
 		p[k] = v
 	}
@@ -375,9 +364,13 @@ func (r *Resolver) verifySnapshot(ctx context.Context, snap map[string]entState)
 	r.loadSigState()
 	p := &verifyPass{r: r, ctx: ctx, now: r.now(), fetched: map[string]error{}}
 	for urn, e := range snap {
-		res := p.verifyEntity(urn, e.fields, r.seqs[urn])
-		e.status, e.seq, e.reason = res.status, res.seq, res.reason
-		e.fields = nil
+		if e.bad != "" {
+			e.status, e.reason = StatusInvalid, e.bad
+		} else {
+			res := p.verifyEntity(urn, e.obj, r.seqs[urn])
+			e.status, e.seq, e.reason = res.status, res.seq, res.reason
+		}
+		e.obj = nil
 		snap[urn] = e
 	}
 	for urn, e := range snap {
@@ -396,8 +389,7 @@ func (r *Resolver) loadSigState() {
 	if r.keys == nil {
 		r.keys = map[string]jwksEntry{}
 	}
-	c := r.readCache()
-	for urn, s := range c.Seqs {
+	for urn, s := range r.readSeqs() {
 		if s > r.seqs[urn] {
 			r.seqs[urn] = s
 		}
