@@ -17,10 +17,11 @@ const AppCatalogURN = "urn:apps.civitai.com:service/app-catalog@1"
 
 // getCatalogInto is getInto for the app catalog: sub ("" or "/{slug}") is
 // appended to the catalog endpoint, which Services resolves when set and is
-// BaseURL + AppCatalogPath otherwise. A resolved endpoint that answers a 5xx
-// (after getWithRetry's own retries) is failed over: the
-// resolver drops it and the request is retried ONCE at BaseURL +
-// AppCatalogPath. A 4xx is the catalog's real answer and is returned as is.
+// BaseURL + AppCatalogPath otherwise. A resolved endpoint that is down
+// (ResolvedEndpointDown: a 5xx after getWithRetry's own retries, or no HTTP
+// answer from a host other than the fallback's) is failed over: the resolver
+// drops it and the request is retried ONCE at BaseURL + AppCatalogPath. A 4xx
+// is the catalog's real answer and is returned as is.
 // Status classification, the retry/backoff and the 2xx decode are getInto's
 // own (getRawAt, readError, decodeBody), so the two cannot answer differently.
 func (c *Client) getCatalogInto(ctx context.Context, sub string, q url.Values, out any) ([]byte, error) {
@@ -28,14 +29,15 @@ func (c *Client) getCatalogInto(ctx context.Context, sub string, q url.Values, o
 	endpoint := fixed
 	if c.Services != nil {
 		// Every CLI catalog read is login-gated, so the endpoint is always
-		// resolved credentialed: pinned to BaseURL's host.
+		// resolved credentialed: BaseURL's host, or a civitai.com host whose
+		// registry listing carries a verified signature.
 		if ep, _, err := c.Services.ResolveCredentialed(ctx, AppCatalogURN, c.BaseURL); err == nil && ep != "" {
 			endpoint = strings.TrimRight(ep, "/")
 		}
 	}
 	path := AppCatalogPath + sub
 	status, raw, err := c.getRawAt(ctx, endpoint+sub, path, q)
-	if endpoint != fixed && endpointDown(status, err) {
+	if endpoint != fixed && ResolvedEndpointDown(ctx, endpoint, fixed, status, err) {
 		c.Services.FailOver(AppCatalogURN)
 		status, raw, err = c.getRawAt(ctx, fixed+sub, path, q)
 	}
@@ -48,13 +50,40 @@ func (c *Client) getCatalogInto(ctx context.Context, sub string, q url.Values, o
 	return decodeBody(path, status, raw, out)
 }
 
-// endpointDown reports whether a request's outcome says the endpoint itself is
-// failing: it answered a 5xx (getWithRetry reports an exhausted 502/503/504 as
-// that status WITH an error). A transport error is not failed over — under the
-// base-host pin the fallback is the same host and port, so a retry there is
-// only a second dial — and a 4xx is the service's answer.
-func endpointDown(status int, _ error) bool {
-	return status >= 500
+// ResolvedEndpointDown reports whether an idempotent request made at endpoint —
+// one a ServiceResolver returned in place of fallback — says that endpoint
+// itself is failing, so the caller FailOvers it and retries once at fallback:
+//
+//   - it answered a 5xx (getWithRetry reports an exhausted 502/503/504 as that
+//     status WITH an error); or
+//   - it gave no HTTP answer at all (IsTransportError, no status) while
+//     endpoint's host differs from fallback's — a verified sibling host
+//     (ResolveCredentialed). On the SAME host and port the fallback would only
+//     be a second dial of what just failed, so that is not down; nor is a
+//     failure while ctx itself is cancelled or past its deadline, which says
+//     nothing about the endpoint.
+//
+// A 4xx is the service's answer, never down. A non-idempotent request (the
+// app-submit POST) must not use this to decide a replay.
+func ResolvedEndpointDown(ctx context.Context, endpoint, fallback string, status int, err error) bool {
+	if status >= 500 {
+		return true
+	}
+	if status != 0 || err == nil || ctx.Err() != nil || !IsTransportError(err) {
+		return false
+	}
+	return !sameHost(endpoint, fallback)
+}
+
+// sameHost reports whether a and b parse to URLs on the same host and port
+// (case-insensitive). An unparsable URL is on no host.
+func sameHost(a, b string) bool {
+	ua, ea := url.Parse(a)
+	ub, eb := url.Parse(b)
+	if ea != nil || eb != nil || ua.Host == "" {
+		return false
+	}
+	return strings.EqualFold(ua.Host, ub.Host)
 }
 
 // The App Store discovery read surface — GET /api/v1/apps (list) and

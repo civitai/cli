@@ -164,10 +164,11 @@ func TestResolveUnknownURNWithoutFallbackErrors(t *testing.T) {
 	}
 }
 
-// TestResolveCredentialedPinsTheBaseHost: until service entities are signed, a
+// TestResolveCredentialedPinsTheBaseHost: for an UNSIGNED entity, a
 // credentialed lookup follows only an endpoint on EXACTLY the base host. A
-// sibling *.civitai.com endpoint is rejected (fallback, nothing cached) while
-// the anonymous lookup of the same snapshot accepts it.
+// sibling *.civitai.com endpoint is rejected (fallback) while the anonymous
+// lookup of the same snapshot accepts it. (A verified sibling is followed:
+// TestCredentialedFollowsOnlyVerifiedSiblingHosts.)
 func TestResolveCredentialedPinsTheBaseHost(t *testing.T) {
 	const base = "https://civitai.com"
 	ctx := context.Background()

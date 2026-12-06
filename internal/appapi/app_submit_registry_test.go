@@ -48,7 +48,9 @@ const movedSubmitHost = "submit-0b7c.civitai.com"
 type submitRig struct {
 	mu       sync.Mutex
 	urls     []string
-	movedDo  string // "", "500", "abort" (drop after reading the body), "nodial"
+	movedDo  string         // "", "500", "abort" (drop after reading the body), "nodial", "nodial-base" (civitai.com refuses dials)
+	dials    map[string]int // dial attempts per host:port
+	onDial   func()         // when set, runs on every dial (a test cancels its ctx here)
 	client   *http.Client
 	services *fakeSubmitServices
 }
@@ -86,8 +88,17 @@ func newSubmitRig(t *testing.T) *submitRig {
 	tr.DialContext = func(ctx context.Context, network, hostport string) (net.Conn, error) {
 		rig.mu.Lock()
 		mode := rig.movedDo
+		if rig.dials == nil {
+			rig.dials = map[string]int{}
+		}
+		rig.dials[hostport]++
+		onDial := rig.onDial
 		rig.mu.Unlock()
-		if mode == "nodial" && strings.HasPrefix(hostport, movedSubmitHost) {
+		if onDial != nil {
+			onDial()
+		}
+		if (mode == "nodial" && strings.HasPrefix(hostport, movedSubmitHost)) ||
+			(mode == "nodial-base" && strings.HasPrefix(hostport, "civitai.com:")) {
 			return nil, &net.OpError{Op: "dial", Net: network, Err: errors.New("connection refused")}
 		}
 		return (&net.Dialer{}).DialContext(ctx, network, addr)
@@ -161,20 +172,20 @@ func TestAppSubmitURLComposition(t *testing.T) {
 	}
 }
 
-// TestSubmissionsFailOverOnlyOn5xx: the submissions GET (idempotent) at a
-// resolved endpoint that answers 500 is failed over and retried ONCE at the
-// fixed URL. A dropped connection or a failed dial is NOT failed over: under
-// the base-host pin the fallback is the same host and port, so the error is
-// returned and no request goes to the fixed URL.
-func TestSubmissionsFailOverOnlyOn5xx(t *testing.T) {
+// TestSubmissionsFailOverOnASiblingHost: the submissions GET (idempotent) at a
+// resolved endpoint on another host (a verified sibling) that answers 500,
+// drops the connection, or cannot be dialled is failed over and retried ONCE
+// at the fixed URL. (FailOver dropping the cache entry is the resolver's:
+// registry.TestFailOverDropsCacheAndPinsFallback.)
+func TestSubmissionsFailOverOnASiblingHost(t *testing.T) {
 	const fixed = "https://civitai.com/api/v1/blocks/submissions?blockId=s"
 	for _, tc := range []struct {
 		mode     string
 		failOver bool
 	}{
 		{"500", true},
-		{"abort", false},
-		{"nodial", false},
+		{"abort", true},
+		{"nodial", true},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			rig := newSubmitRig(t)
@@ -211,7 +222,9 @@ func TestSubmissionsFailOverOnlyOn5xx(t *testing.T) {
 
 // TestSubmitVersionIsNeverReplayed: a submit is not idempotent. Whatever the
 // resolved endpoint does — 500, drop after the body went out, or fail to dial —
-// no second upload is made at the fixed URL. Only the 5xx is failed over.
+// no second upload is made at the fixed URL and the endpoint is dialled exactly
+// once. Every one of them is failed over (the rest of the run, and the next
+// run, use the fallback), and the error is returned.
 func TestSubmitVersionIsNeverReplayed(t *testing.T) {
 	const fixed = "https://civitai.com/api/v1/blocks/submit-version"
 	for _, tc := range []struct {
@@ -220,8 +233,8 @@ func TestSubmitVersionIsNeverReplayed(t *testing.T) {
 		failOver    int
 	}{
 		{"500", 1, 1},
-		{"abort", 1, 0},
-		{"nodial", 0, 0},
+		{"abort", 1, 1},
+		{"nodial", 0, 1},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			rig := newSubmitRig(t)
@@ -247,7 +260,48 @@ func TestSubmitVersionIsNeverReplayed(t *testing.T) {
 			if err == nil {
 				t.Error("a failed submit was reported as success")
 			}
+			if n := rig.dials[movedSubmitHost+":443"]; n != 1 {
+				t.Errorf("the endpoint was dialled %d times, want exactly 1", n)
+			}
+			if n := rig.dials["civitai.com:443"]; n != 0 {
+				t.Errorf("the fixed host was dialled %d times, want 0", n)
+			}
 		})
+	}
+}
+
+// TestSubmissionsTransportErrorOnTheBaseHostIsNotRetried: a resolved endpoint
+// on the base host itself (another path) that cannot be dialled is not failed
+// over — the fallback is the same host and port — so there is no second dial.
+func TestSubmissionsTransportErrorOnTheBaseHostIsNotRetried(t *testing.T) {
+	rig := newSubmitRig(t)
+	rig.movedDo = "nodial-base"
+	c := rig.clientFor("https://civitai.com/v2/blocks", "")
+	if _, err := c.ListSubmissions(context.Background(), "s"); err == nil {
+		t.Fatal("a failure with no HTTP answer was swallowed")
+	}
+	if n := rig.dials["civitai.com:443"]; n != 1 {
+		t.Errorf("civitai.com dialled %d times, want 1 (no second dial)", n)
+	}
+	if len(rig.services.failedOver) != 0 {
+		t.Errorf("FailOver calls = %v, want 0", rig.services.failedOver)
+	}
+}
+
+// TestSubmissionsCancelledContextIsNotFailedOver: a sibling-host transport
+// error while the caller's context is cancelled is not failed over or retried.
+func TestSubmissionsCancelledContextIsNotFailedOver(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rig := newSubmitRig(t)
+	rig.movedDo = "nodial"
+	rig.onDial = cancel
+	c := rig.clientFor("https://"+movedSubmitHost+"/api/v1/blocks", "")
+	if _, err := c.ListSubmissions(ctx, "s"); err == nil {
+		t.Fatal("the failure was not returned")
+	}
+	if n := rig.dials["civitai.com:443"]; n != 0 || len(rig.services.failedOver) != 0 {
+		t.Errorf("fixed host dialled %d times, FailOver %v; want neither", n, rig.services.failedOver)
 	}
 }
 
@@ -308,5 +362,34 @@ func TestAppSubmitOnANonProductionBaseNeverLeavesIt(t *testing.T) {
 		if got := strings.Join(rig.calls(), " "); got != want {
 			t.Errorf("disabled=%v: requested %q, want %q", disabled, got, want)
 		}
+	}
+}
+
+// TestSubmitVersionCancelledContextIsNotFailedOver: a transport error while
+// the caller's context is cancelled (Ctrl-C mid-dial) says nothing about the
+// endpoint, so the submit does not fail it over; nor is it replayed.
+func TestSubmitVersionCancelledContextIsNotFailedOver(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rig := newSubmitRig(t)
+	rig.movedDo = "nodial"
+	rig.onDial = cancel
+	c := rig.clientFor("https://"+movedSubmitHost+"/api/v1/blocks", "")
+	if _, err := c.SubmitVersion(ctx, []byte("zip"), "s", "1.0.0", Provenance{}); err == nil {
+		t.Fatal("a failed submit was reported as success")
+	}
+	if len(rig.services.failedOver) != 0 {
+		t.Errorf("FailOver calls = %v, want 0", rig.services.failedOver)
+	}
+	if n := rig.dials["civitai.com:443"]; n != 0 {
+		t.Errorf("the fixed host was dialled %d times, want 0", n)
+	}
+	// Control: the same failure with a live context IS failed over.
+	rig2 := newSubmitRig(t)
+	rig2.movedDo = "nodial"
+	c2 := rig2.clientFor("https://"+movedSubmitHost+"/api/v1/blocks", "")
+	_, _ = c2.SubmitVersion(context.Background(), []byte("zip"), "s", "1.0.0", Provenance{})
+	if len(rig2.services.failedOver) != 1 {
+		t.Errorf("control: FailOver calls = %v, want 1", rig2.services.failedOver)
 	}
 }

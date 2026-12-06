@@ -89,7 +89,8 @@ type Client struct {
 // URL). A resolver must never fail a request: on any discovery failure it
 // returns the service's fixed fallback. Every request resolved through it
 // carries the user's credential, so ResolveCredentialed accepts only an
-// endpoint on EXACTLY baseURL's host. FailOver is called when the endpoint it
+// endpoint on EXACTLY baseURL's host, or on another civitai.com host when the
+// registry entity advertising it carries a verified signature. FailOver is called when the endpoint it
 // returned answered a 5xx; an idempotent request is then retried once at the
 // client's own BaseURL-relative URL.
 type ServiceResolver interface {

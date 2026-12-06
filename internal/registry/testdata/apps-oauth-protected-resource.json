@@ -1,0 +1,1 @@
+{"resource":"https://apps.civitai.com","authorization_servers":["https://auth.civitai.com"],"bearer_methods_supported":["header"],"jwks_uri":"https://apps.civitai.com/.well-known/jwks.json","resource_signing_alg_values_supported":["EdDSA"]}
