@@ -313,11 +313,11 @@ func isVideoRun(o generateOpts) bool {
 func validateVideoOpts(o *generateOpts) error {
 	spec, canonical, isVideo := lookupVideoEcosystem(o.ecosystem)
 	if !isVideo {
-		if o.durationSet {
+		if o.durationSet && !isMusicRun(*o) {
 			return asUsageError(fmt.Errorf(
-				"--duration applies to image-to-video only — pass a video --ecosystem (%s) and one --image. "+
+				"--duration applies to image-to-video and music only — pass a video --ecosystem (%s) and one --image, or --ecosystem %s. "+
 					"Nothing was priced or submitted; an image graph has no duration node, so the server would drop the value without a word",
-				supportedVideoEcosystemList()))
+				supportedVideoEcosystemList(), aceEcosystem))
 		}
 		return nil
 	}

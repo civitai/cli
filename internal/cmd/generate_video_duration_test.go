@@ -87,7 +87,7 @@ func TestGenerateVideo_DurationOffTheVideoPathIsRefused(t *testing.T) {
 		o.duration, o.durationSet = 5, true
 		o.dryRun = true
 		_, _, err := runImg(t, s, o)
-		if err == nil || !errors.Is(err, ErrUsage) || !strings.Contains(err.Error(), "--duration applies to image-to-video only") {
+		if err == nil || !errors.Is(err, ErrUsage) || !strings.Contains(err.Error(), "--duration applies to image-to-video and music only") {
 			t.Fatalf("err = %v, want the image-to-video-only usage error", err)
 		}
 		if s.uploadCalls != 0 || s.whatIfCalls != 0 {
@@ -100,7 +100,7 @@ func TestGenerateVideo_DurationOffTheVideoPathIsRefused(t *testing.T) {
 		o.duration, o.durationSet = 5, true
 		o.dryRun = true
 		_, _, err := runImg(t, s, o)
-		if err == nil || !strings.Contains(err.Error(), "--duration applies to image-to-video only") {
+		if err == nil || !strings.Contains(err.Error(), "--duration applies to image-to-video and music only") {
 			t.Fatalf("err = %v, want the image-to-video-only usage error", err)
 		}
 	})

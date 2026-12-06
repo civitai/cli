@@ -168,10 +168,87 @@ output type or ecosystem (`orchestration-new.service.ts` `whatIfFromGraph`
 returns cost, transactions, ready, preparation and the substitution/warning
 records only).
 
+**The MUSIC key list has the same hole.** `aceEcosystem` plus
+`unsupportedAudioEcosystems` (`internal/cmd/generate_music.go`) mirror the audio
+hub's branch keys in civitai/civitai
+`src/shared/form-graph/generation/audio/hub.graph.ts:46-54` (`Ace`,
+`MiniMaxMusic3`, `YuE2`, `Sonilo`, `SeedAudio`) — checked at `42b38cae76`
+(2026-12-05). An audio engine added upstream after that is in neither list: it
+is not refused, goes out as `txt2img`, and is re-pointed at an image ecosystem
+and billed. Re-check both lists against that file whenever upstream adds an
+audio engine — and re-check this video list against `video/hub.graph.ts` at the
+same time, since the two hubs move together.
+
 **What it does NOT cover:** a NEW video ecosystem is neither driven nor refused
 until listed (it goes out as `txt2img`, exactly the pre-change hazard); and
 Wan/LTXV are refused because their handlers emit `suppressOutput` intermediate
 steps the download path does not yet filter.
+
+## 🔴 THE MUSIC PATH (`--ecosystem Ace`) — the same exception, extended
+
+**Read this before changing `internal/cmd/generate_music.go`.** Music added a
+second vendored per-ecosystem fact set under the video table's exception, with
+the same four bounds, for the same reason. Every fact below was read at
+civitai/civitai `42b38cae76`.
+
+**Why it must be modelled at all.** Like a video key, `Ace` sent as `txt2img`
+is re-pointed at an image ecosystem. Measured on civitai.com 2026-12-05 with the
+pre-change binary: `generate "…" --ecosystem Ace --dry-run` priced **1** Buzz
+with image factors `{quantity, scheduler, size, steps}`. So the workflow
+`txt2music` (`src/shared/generation/config/workflows.ts:475-483`, no
+`featureFlag`) is SENT, and sending it requires knowing that `Ace`
+(`packages/civitai-shared/src/basemodel.constants.ts:991-996`; the audio hub's
+branch, `src/shared/form-graph/generation/audio/hub.graph.ts:46-54`) is a music
+key. With it, the same request priced **11** Buzz for 40 s with factors
+`{base 16, duration 0.667, size, steps}`.
+
+**What is vendored, and what deliberately is not:**
+
+- (i) **Refuse-only.** The CLI sends `aceAudioMode` (`ace.graph.ts:180`) and,
+  per arm, only that arm's nodes: simple → `prompt` (`:83-86`); custom →
+  `musicDescription` (`:125-128`) + optional `lyrics` (`:129-132`).
+  `--image` (a cover, `:165-167`, which the handler muxes into an MP4 for an
+  account without the `music` flag, `ace.handler.ts:95-107`), `--checkpoint`,
+  `--lora`, `--quantity`, `--negative-prompt` and `--aspect-ratio` are refused;
+  so are a prompt with `--music` (custom declares no prompt node) and
+  `--instrumental`/`--lyrics` without it (simple mode's handler drafts its own
+  lyrics with a chat step and sings them, `ace.handler.ts:74-93,114-120`).
+- (ii) **Default model only** (`basemodel.constants.ts:1960-1966`, model
+  2864949, `modelLocked`). cfg/steps/bpm/weights are not exposed.
+- (iii) **`--duration` is NOT range-checked locally, and that is measured, not
+  forgotten.** Unlike the video sliders, ACE's duration (`ace.graph.ts:169-179`,
+  1-190) uses `clampCoerce` as a `coerce`, which runs only on trusted writes,
+  so the REQUEST parse refuses an out-of-range value rather than clamping it.
+  Measured with `--dry-run`: 0 → `400 duration: Too small: expected number to
+  be >=1`; 191 and 500 → `400 … <=190`; 1 and 190 priced (factors 0.0167 and
+  3.167). The server already refuses before any spend, so a local copy of the
+  bounds would only be a table that can go stale.
+- (iv) **"Instrumental" is an ABSENT `lyrics` key, and the CLI makes the user
+  say so.** The graph has no instrumental node; the site's song page treats "no
+  lyrics" as instrumental (`src/components/Music/SongDetail/SongDetailStage.tsx:43,205`). Because "no lyrics" and "forgot --lyrics" are the
+  same request, `--music` requires exactly one of `--instrumental` /
+  `--lyrics <file>`, and an empty lyrics file is refused (the handler's
+  `removeEmpty`, `ace.handler.ts:109`, would drop it). **Not verified on a paid
+  run** that ACE produces no vocals with no lyrics at the default
+  `vocalWeight` 0.5 (`:144-145`).
+
+**The estimate strips `musicDescription` and `lyrics`** like the prompt
+(item 15): `whatIfFromGraph` defaults both to `"cost-estimation"`
+(`orchestration-new.service.ts:2287-2297`). They are audited at SUBMIT
+(`:2037-2059`), so a clean `--dry-run` says nothing about moderation.
+
+**Output.** `aceStepAudio` returns a singular `output.blob` of type `audio`
+(`orchestration-new.service.ts:2851-2856`), already read by the `blob`
+container. Its `{ext}` falls back to `.mp3` (`src/client-utils/edge-url.ts:42-46`,
+and "the song stays an MP3" when no cover is sent, `ace.handler.ts:95-97`).
+A failed song reports through `output.errors` (`blocks/workflow-failure.ts:8-11`,
+"audio generation"), which was already read. Neither the extension nor the
+failure shape has been observed on a live run from this CLI.
+
+**🔴 DOES NOT FAIL CLOSED, LIKE THE VIDEO LISTS.** `unsupportedAudioEcosystems`
+(MiniMaxMusic3, YuE2, Sonilo, SeedAudio — `hub.graph.ts:49-52`) is a hand-kept
+mirror. An audio engine added upstream later is in neither place and goes out as
+`txt2img`. Re-check `hub.graph.ts` when upstream adds one.
 
 ## The sibling defect, and the REFUSAL THAT WAS DRAFTED AND WITHDRAWN
 

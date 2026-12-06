@@ -90,11 +90,26 @@ type Graph struct {
 	// ABSENT so the server applies the ecosystem's own default, never a Go zero
 	// that a slider def would silently snap to its minimum and bill.
 	//
-	// 🔴 It is only ever set on a video workflow, and only for an ecosystem whose
-	// graph declares the node: an undeclared key is deleted server-side with no
-	// diagnostic, so internal/cmd refuses --duration locally where the node does
-	// not exist rather than sending a value the server would drop.
+	// 🔴 It is only ever set on a video or music workflow, and only for an
+	// ecosystem whose graph declares the node: an undeclared key is deleted
+	// server-side with no diagnostic, so internal/cmd refuses --duration locally
+	// where the node does not exist rather than sending a value the server would
+	// drop. (ACE Audio declares it: src/shared/form-graph/generation/audio/
+	// ace.graph.ts:169-179, seconds 1-190, default 60.)
 	Duration *int `json:"duration,omitempty"`
+
+	// AceAudioMode, MusicDescription and Lyrics are the ACE Audio (`Ace`)
+	// music graph's own nodes (civitai/civitai ->
+	// src/shared/form-graph/generation/audio/ace.graph.ts): `aceAudioMode`
+	// (:180, "simple"|"custom", default "simple") picks the arm; the "custom"
+	// arm declares `musicDescription` (:125-128, required) and `lyrics`
+	// (:129-132, optional), the "simple" arm only `prompt` (:83-86). They are
+	// set only on a music run (internal/cmd generate_music.go), and each is
+	// `omitempty` for item 14's reason: an ABSENT `lyrics` is how a custom song
+	// is sent with no words, and an empty string must never stand in for it.
+	AceAudioMode     string `json:"aceAudioMode,omitempty"`
+	MusicDescription string `json:"musicDescription,omitempty"`
+	Lyrics           string `json:"lyrics,omitempty"`
 
 	// Raw, when non-nil, IS the graph: MarshalJSON emits it VERBATIM and every
 	// typed field above is ignored. It is the `--input` passthrough.
@@ -206,6 +221,14 @@ func whatIfGraph(g Graph) Graph {
 	}
 	out.Prompt = ""
 	out.NegativePrompt = ""
+	// The ACE Audio content fields, for the same reason and on the same
+	// server-side default: whatIfFromGraph fills `musicDescription` and
+	// `lyrics` with "cost-estimation" when absent, because "the client excludes
+	// content fields (… musicDescription/lyrics for ACE audio) from whatIf
+	// queries" (civitai/civitai -> orchestration-new.service.ts:2287-2297).
+	// `aceAudioMode` is NOT content and stays: it picks the arm being priced.
+	out.MusicDescription = ""
+	out.Lyrics = ""
 	return out
 }
 

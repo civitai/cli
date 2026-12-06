@@ -60,11 +60,20 @@ func boundedExtension(ext string) string {
 }
 
 // defaultExtensionByBlobType is the extension an output is named with when
-// neither its URL nor its blob id carries one. It is the site's own table,
-// verbatim (civitai/civitai -> src/components/ImageGeneration/utils/
-// output-download.ts `DEFAULT_EXTENSION = { video: 'mp4' }`): only a video has
-// a default, and everything else stays ".bin" rather than being guessed.
-var defaultExtensionByBlobType = map[string]string{"video": ".mp4"}
+// neither its URL nor its blob id carries one. Each row is the site's own
+// answer, and a type with none stays ".bin" rather than being guessed:
+//
+//   - video: the generator's download table, verbatim (civitai/civitai ->
+//     src/components/ImageGeneration/utils/output-download.ts:8
+//     `DEFAULT_EXTENSION = { video: 'mp4' }`).
+//   - audio: that table has no audio row, so this is the site's media-URL
+//     table instead (src/client-utils/edge-url.ts:42-46 `typeExtensions`,
+//     `audio: '.mp3'`), and it agrees with what ACE emits when no cover is
+//     sent — "the song stays an MP3" (src/server/services/orchestrator/
+//     form-graph/ace.handler.ts:95-97); this CLI never sends a cover. NOT
+//     observed on a live run from this CLI: none was submitted, because a
+//     submit spends Buzz.
+var defaultExtensionByBlobType = map[string]string{"video": ".mp4", "audio": ".mp3"}
 
 // outputExtension decides an output's {ext}, from the most to the least
 // specific evidence:

@@ -257,12 +257,21 @@ type generateOpts struct {
 	// graph and the server applies the ecosystem's default (item 14).
 	duration    int
 	durationSet bool
-	dryRun      bool
-	jsonOut     bool
-	assumeYes   bool
-	maxCost     int
-	maxCostSet  bool
-	baseURL     string
+	// music, lyricsPath and instrumental are the ACE Audio (--ecosystem Ace)
+	// custom-mode flags; see generate_music.go. musicSet records that --music
+	// was GIVEN (it selects the custom arm). lyrics is the --lyrics file's
+	// content, read by validateMusicOpts.
+	music        string
+	musicSet     bool
+	lyricsPath   string
+	lyrics       string
+	instrumental bool
+	dryRun       bool
+	jsonOut      bool
+	assumeYes    bool
+	maxCost      int
+	maxCostSet   bool
+	baseURL      string
 	// failOnSubstitution turns a reported checkpoint substitution from a warning
 	// into a refusal. Opt-in: the DEFAULT is to warn and continue, because the
 	// server preserves a substitution deliberately so that a script pinned to a
@@ -492,6 +501,19 @@ Pricing, confirmation, --max-cost and --yes work exactly as for images. Other
 video ecosystems (Wan, LTXV, Flux3Video, HyV1) are refused rather than sent.
 --print-input prints the video graph, but --input refuses it (txt2img only).
 
+MUSIC: --ecosystem Ace generates a song with ACE Audio (workflow txt2music),
+saved as audio (an .mp3 unless the server's file names another extension).
+Two modes, as on the site. With a prompt argument the server's simple mode
+writes the lyrics, tempo and key from it with a chat model and sings them. With
+--music "<description>" instead (no prompt argument) it uses custom mode, and
+you choose the words: --lyrics <file> to sing them, or --instrumental for none.
+--duration sets the length in seconds (the server takes 1-190, default 60, and
+refuses anything else at the estimate). --image, --checkpoint, --lora,
+--quantity, --negative-prompt and --aspect-ratio are refused on a music run, and
+so are the other music engines (MiniMaxMusic3, YuE2, Sonilo, SeedAudio).
+Pricing, confirmation, --max-cost and --yes work exactly as for images.
+--print-input prints the music graph, but --input refuses it (txt2img only).
+
 RAW GRAPHS: --input <file> (or --input -) sends a generation-graph JSON document
 exactly as written, instead of building one from the flags above. It is how you
 reach graph parameters this CLI has no flag for — seed, steps, cfgScale and
@@ -554,6 +576,14 @@ path that resolves model ids before anything is submitted.`,
   civitai generate "she raises the phone and smiles" --ecosystem Kling \
     --image ./still.png --duration 5 --out-dir ./clips --out-name 'clip-{n}{ext}' --yes --json
 
+  # Music: a 40-second instrumental, priced first
+  civitai generate --ecosystem Ace --music "light jazz, brushed drums, upright bass" \
+    --instrumental --duration 40 --dry-run
+
+  # …with your own lyrics, saved as ./songs/track-1.mp3
+  civitai generate --ecosystem Ace --music "synth pop, female vocals" --lyrics ./lyrics.txt \
+    --out-dir ./songs --out-name 'track-{n}{ext}' --yes
+
   # Your own checkpoint (a VERSION id) plus a LoRA at 0.8 strength. A checkpoint
   # does NOT bring its settings with it — steps, cfg scale and sampler follow the
   # ecosystem — so name the ecosystem that checkpoint belongs to. Which one that
@@ -605,6 +635,7 @@ path that resolves model ids before anything is submitted.`,
 			o.maxCostSet = cmd.Flags().Changed("max-cost")
 			o.buzzTypeSet = cmd.Flags().Changed("buzz-type")
 			o.durationSet = cmd.Flags().Changed("duration")
+			o.musicSet = cmd.Flags().Changed("music")
 
 			cfg, err := config.Load()
 			if err != nil {
@@ -710,10 +741,18 @@ path that resolves model ids before anything is submitted.`,
 	cmd.Flags().StringVar(&o.ecosystem, "ecosystem", "",
 		"model family to generate with, e.g. Qwen or Flux1Kontext. Sent to the server verbatim; "+
 			"required with --image because the server only promotes a job to image-to-image when the ecosystem is stated. "+
-			"A VIDEO ecosystem ("+supportedVideoEcosystemList()+") makes the run image-to-video, and that one IS checked locally")
+			"A VIDEO ecosystem ("+supportedVideoEcosystemList()+") makes the run image-to-video, and "+aceEcosystem+" makes it music; "+
+			"those two ARE checked locally")
 	cmd.Flags().IntVar(&o.duration, "duration", 0,
-		"image-to-video only: the clip length in seconds. Unset, the ecosystem's default applies. Checked locally against what the "+
+		"image-to-video and music only: the clip or song length in seconds. Unset, the ecosystem's default applies. Checked locally against what the "+
 			"chosen video ecosystem accepts, because the server would snap or drop an unaccepted value and still charge")
+	cmd.Flags().StringVar(&o.music, "music", "",
+		"music only (--ecosystem Ace): describe the music — genre, instruments, mood. Selects ACE's custom mode, so no prompt argument; "+
+			"pair it with --instrumental or --lyrics. Without --music the prompt argument is used and the server writes the lyrics")
+	cmd.Flags().StringVar(&o.lyricsPath, "lyrics", "",
+		"music only, with --music: a text file holding the lyrics to sing")
+	cmd.Flags().BoolVar(&o.instrumental, "instrumental", false,
+		"music only, with --music: no vocals — the song is sent with no lyrics")
 
 	cmd.Flags().BoolVar(&o.dryRun, "dry-run", false, "print the cost estimate and exit without submitting (spends nothing)")
 	cmd.Flags().BoolVar(&o.jsonOut, "json", false, "emit the raw server payload on stdout (scriptable)")
@@ -850,7 +889,7 @@ func graphInputFlags(o generateOpts) []string {
 	if o.durationSet {
 		used = append(used, "--duration")
 	}
-	return used
+	return append(used, musicFlagsUsed(o)...)
 }
 
 // The stand-in workflow id and blob URL --out-name is rendered against before a
@@ -880,7 +919,9 @@ func validateGenerateOpts(o *generateOpts) error {
 					"Either drop %s, or edit the file (start from `civitai generate \"a cat\" --print-input`)",
 				strings.Join(used, ", "), plural(len(used), "it", "them")))
 		}
-	} else if strings.TrimSpace(o.prompt) == "" {
+	} else if strings.TrimSpace(o.prompt) == "" && !o.musicSet {
+		// --music carries the content instead (ACE custom mode, which has no
+		// prompt node); validateMusicOpts owns that path.
 		return asUsageError(errors.New(
 			"a prompt is required — quote it as one argument: civitai generate \"a cat wearing sunglasses\" (or pass a graph with --input <file>)"))
 	}
@@ -948,6 +989,11 @@ func validateGenerateOpts(o *generateOpts) error {
 	// --ecosystem, and like them it must refuse before anything is uploaded.
 	// (With --input every content flag is already refused above.)
 	if !usingInput {
+		// Music first: it owns --ecosystem Ace (including its --duration),
+		// which the video gate would otherwise refuse as "image-to-video only".
+		if err := validateMusicOpts(o); err != nil {
+			return err
+		}
 		if err := validateVideoOpts(o); err != nil {
 			return err
 		}
@@ -1126,6 +1172,9 @@ type resolvedGraph struct {
 	// video is set for an image-to-video graph (workflow videoWorkflow), so the
 	// spend screens name that workflow and drop the img2img-only caveats.
 	video bool
+	// music is set for an ACE Audio graph (workflow musicWorkflow), for the
+	// same reason.
+	music bool
 }
 
 // buildInputGraph loads, validates and wraps a `--input` graph.
@@ -1186,6 +1235,12 @@ func buildGenerateGraph(ctx context.Context, deps generateDeps, o generateOpts) 
 		if o.durationSet {
 			out.graph.Duration = genapi.Ptr(o.duration)
 		}
+	}
+	if isMusicRun(o) {
+		// The music workflow is SENT too, never left to a promotion — see
+		// musicWorkflow. validateMusicOpts has already refused every flag the
+		// ACE graph does not declare, so nothing below adds to this graph.
+		applyMusicGraph(o, out)
 	}
 
 	if o.checkpointSet {
@@ -1994,6 +2049,9 @@ func workflowLines(built *resolvedGraph) (label, note string) {
 		// nothing for the note to explain (see videoWorkflow).
 		return videoWorkflow, ""
 	}
+	if built != nil && built.music {
+		return musicWorkflow, ""
+	}
 	if built == nil || len(built.images) == 0 {
 		return generateWorkflow, ""
 	}
@@ -2040,6 +2098,14 @@ func printImageDisclosure(errw io.Writer, o generateOpts, built *resolvedGraph) 
 		}
 		return
 	}
+	if built.music {
+		// What the estimate cannot show about a song: which arm writes the
+		// words, and how long it is. Saved as audio (.mp3 unless the blob says
+		// otherwise) — no cover is sent, so nothing is muxed into a video.
+		fmt.Fprintf(errw, "  Mode:       %s\n", musicModeLine(o))
+		fmt.Fprintf(errw, "  Duration:   %s\n", videoDurationLine(o))
+		return
+	}
 	if len(built.images) > 0 {
 		fmt.Fprintln(errw, ui.For(errw).Dim(
 			"If this ecosystem does not support image editing, the server IGNORES the images above, generates from the prompt alone and still charges — the estimate cannot show the difference."))
@@ -2079,6 +2145,9 @@ func confirmGenerate(cmd *cobra.Command, o generateOpts, built *resolvedGraph, c
 		// names the file rather than echoing fields it did not parse. Printing a
 		// partial summary would imply the CLI had checked the rest.
 		fmt.Fprintf(errw, "  Graph:      %s (sent as-is; this CLI did not interpret it)\n", built.inputPath)
+	} else if o.musicSet {
+		// ACE custom mode carries no prompt; the description IS the content.
+		fmt.Fprintf(errw, "  Music:      %s\n", o.music)
 	} else {
 		fmt.Fprintf(errw, "  Prompt:     %s\n", o.prompt)
 	}
@@ -2168,8 +2237,15 @@ func printGenerateQuote(out, errw io.Writer, built *resolvedGraph, o generateOpt
 	// after a clean `--dry-run`. There is no local repair — a moderation verdict
 	// is server-side and the estimate carries no text to judge — so the honest
 	// answer is to say what was not checked.
-	fmt.Fprintln(errw, ui.For(errw).Dim(
-		"The prompt is not sent with the estimate, so --dry-run cannot tell you whether it passes moderation — a submit can still be refused for prompt content."))
+	if o.musicSet {
+		// The server audits musicDescription + lyrics at submit
+		// (orchestration-new.service.ts:2037-2059), never on the estimate.
+		fmt.Fprintln(errw, ui.For(errw).Dim(
+			"The music description and lyrics are not sent with the estimate, so --dry-run cannot tell you whether they pass moderation — a submit can still be refused for their content."))
+	} else {
+		fmt.Fprintln(errw, ui.For(errw).Dim(
+			"The prompt is not sent with the estimate, so --dry-run cannot tell you whether it passes moderation — a submit can still be refused for prompt content."))
+	}
 
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	label, note := workflowLines(built)
@@ -2183,6 +2259,13 @@ func printGenerateQuote(out, errw io.Writer, built *resolvedGraph, o generateOpt
 	if built.inputPath != "" {
 		// User-typed path, echoed exactly — see confirmGenerate.
 		fmt.Fprintf(tw, "Graph:\t%s (sent as-is)\n", built.inputPath)
+	} else if o.musicSet {
+		// Same strip, same label: whatIfGraph removes musicDescription and
+		// lyrics exactly as it removes the prompt.
+		fmt.Fprintf(tw, "Music:\t%s\n", promptNotChecked)
+		if o.lyricsPath != "" {
+			fmt.Fprintf(tw, "Lyrics:\t%s\n", promptNotChecked)
+		}
 	} else {
 		// NOT safeTerm(o.prompt) — see the disclosure above. The interactive
 		// confirmation in confirmGenerate DOES echo the real prompt and must keep
@@ -2368,22 +2451,72 @@ func printSubmitResult(out, errw io.Writer, r *genapi.SubmitResult, externalID, 
 	}
 }
 
-// reattachInvocation renders the argument the user must repeat to re-attach to a
-// submit whose reply was lost. It has to reflect how the graph was BUILT: a
-// --input run has no prompt to quote, and printing an empty one would hand the
-// user a command that re-submits a different (and rejected) job.
+// reattachInvocation renders the arguments the user must repeat to re-attach to
+// a submit whose reply was lost. It has to reproduce the graph that was BUILT:
+// the --external-id dedupe is what makes the re-run free, and should it ever
+// miss, the re-run is a NEW submit — so every graph-content flag that was set
+// must be in it. A --input run has no prompt to quote, and printing an empty
+// one would hand the user a command that re-submits a different (and rejected)
+// job.
+//
+// 🔴 IT USED TO CARRY THE PROMPT ALONE (plus --buzz-type), so a music,
+// image-to-video or image-edit re-run printed `civitai generate "<prompt>"`:
+// re-run on a dedupe miss, that is a plain txt2img on the default ecosystem —
+// a different job, billed. Each flag below is the one buildGenerateGraph reads
+// for that node; adding a content flag means adding it here too
+// (TestReattachInvocation_RebuildsTheSameGraph round-trips the printed command
+// through --print-input).
 func reattachInvocation(o generateOpts) string {
-	inv := fmt.Sprintf("%q", o.prompt)
+	var parts []string
+	add := func(s ...string) { parts = append(parts, s...) }
 	if p := strings.TrimSpace(o.inputPath); p != "" {
-		inv = fmt.Sprintf("--input %s", p)
+		add("--input", p)
+	} else {
+		if !o.musicSet {
+			// ACE custom mode has no prompt node; --music carries the content.
+			add(fmt.Sprintf("%q", o.prompt))
+		}
+		if o.negativePrompt != "" {
+			add("--negative-prompt", fmt.Sprintf("%q", o.negativePrompt))
+		}
+		if o.quantitySet {
+			add("--quantity", strconv.Itoa(o.quantity))
+		}
+		if o.aspectRatio != "" {
+			add("--aspect-ratio", fmt.Sprintf("%q", o.aspectRatio))
+		}
+		if o.checkpointSet {
+			add("--checkpoint", strconv.Itoa(o.checkpoint))
+		}
+		for _, raw := range o.loras {
+			add("--lora", fmt.Sprintf("%q", raw))
+		}
+		if e := strings.TrimSpace(o.ecosystem); e != "" {
+			add("--ecosystem", fmt.Sprintf("%q", e))
+		}
+		for _, img := range o.images {
+			add("--image", fmt.Sprintf("%q", img))
+		}
+		if o.durationSet {
+			add("--duration", strconv.Itoa(o.duration))
+		}
+		if o.musicSet {
+			add("--music", fmt.Sprintf("%q", o.music))
+		}
+		if o.instrumental {
+			add("--instrumental")
+		}
+		if o.lyricsPath != "" {
+			add("--lyrics", fmt.Sprintf("%q", o.lyricsPath))
+		}
 	}
 	// The re-attach is a re-run of the same submit, so it carries the same
 	// account choice: should the dedupe ever miss, the job it re-submits must be
 	// paid from the account the user chose, not the server's default.
 	if o.buzzType != "" {
-		inv += " --buzz-type " + o.buzzType
+		add("--buzz-type", o.buzzType)
 	}
-	return inv
+	return strings.Join(parts, " ")
 }
 
 // buzzAmount renders a Buzz figure: whole numbers without a decimal tail, and a
