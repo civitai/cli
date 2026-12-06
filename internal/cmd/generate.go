@@ -2451,31 +2451,72 @@ func printSubmitResult(out, errw io.Writer, r *genapi.SubmitResult, externalID, 
 	}
 }
 
-// reattachInvocation renders the argument the user must repeat to re-attach to a
-// submit whose reply was lost. It has to reflect how the graph was BUILT: a
-// --input run has no prompt to quote, and printing an empty one would hand the
-// user a command that re-submits a different (and rejected) job.
+// reattachInvocation renders the arguments the user must repeat to re-attach to
+// a submit whose reply was lost. It has to reproduce the graph that was BUILT:
+// the --external-id dedupe is what makes the re-run free, and should it ever
+// miss, the re-run is a NEW submit — so every graph-content flag that was set
+// must be in it. A --input run has no prompt to quote, and printing an empty
+// one would hand the user a command that re-submits a different (and rejected)
+// job.
+//
+// 🔴 IT USED TO CARRY THE PROMPT ALONE (plus --buzz-type), so a music,
+// image-to-video or image-edit re-run printed `civitai generate "<prompt>"`:
+// re-run on a dedupe miss, that is a plain txt2img on the default ecosystem —
+// a different job, billed. Each flag below is the one buildGenerateGraph reads
+// for that node; adding a content flag means adding it here too
+// (TestReattachInvocation_RebuildsTheSameGraph round-trips the printed command
+// through --print-input).
 func reattachInvocation(o generateOpts) string {
-	inv := fmt.Sprintf("%q", o.prompt)
+	var parts []string
+	add := func(s ...string) { parts = append(parts, s...) }
 	if p := strings.TrimSpace(o.inputPath); p != "" {
-		inv = fmt.Sprintf("--input %s", p)
-	} else if o.musicSet {
-		// ACE custom mode has no prompt; a re-run without these flags would be
-		// refused (or, without --ecosystem, be a different job entirely).
-		inv = fmt.Sprintf("--ecosystem %s --music %q", aceEcosystem, o.music)
+		add("--input", p)
+	} else {
+		if !o.musicSet {
+			// ACE custom mode has no prompt node; --music carries the content.
+			add(fmt.Sprintf("%q", o.prompt))
+		}
+		if o.negativePrompt != "" {
+			add("--negative-prompt", fmt.Sprintf("%q", o.negativePrompt))
+		}
+		if o.quantitySet {
+			add("--quantity", strconv.Itoa(o.quantity))
+		}
+		if o.aspectRatio != "" {
+			add("--aspect-ratio", fmt.Sprintf("%q", o.aspectRatio))
+		}
+		if o.checkpointSet {
+			add("--checkpoint", strconv.Itoa(o.checkpoint))
+		}
+		for _, raw := range o.loras {
+			add("--lora", fmt.Sprintf("%q", raw))
+		}
+		if e := strings.TrimSpace(o.ecosystem); e != "" {
+			add("--ecosystem", fmt.Sprintf("%q", e))
+		}
+		for _, img := range o.images {
+			add("--image", fmt.Sprintf("%q", img))
+		}
+		if o.durationSet {
+			add("--duration", strconv.Itoa(o.duration))
+		}
+		if o.musicSet {
+			add("--music", fmt.Sprintf("%q", o.music))
+		}
 		if o.instrumental {
-			inv += " --instrumental"
-		} else {
-			inv += fmt.Sprintf(" --lyrics %q", o.lyricsPath)
+			add("--instrumental")
+		}
+		if o.lyricsPath != "" {
+			add("--lyrics", fmt.Sprintf("%q", o.lyricsPath))
 		}
 	}
 	// The re-attach is a re-run of the same submit, so it carries the same
 	// account choice: should the dedupe ever miss, the job it re-submits must be
 	// paid from the account the user chose, not the server's default.
 	if o.buzzType != "" {
-		inv += " --buzz-type " + o.buzzType
+		add("--buzz-type", o.buzzType)
 	}
-	return inv
+	return strings.Join(parts, " ")
 }
 
 // buzzAmount renders a Buzz figure: whole numbers without a decimal tail, and a

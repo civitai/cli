@@ -226,11 +226,11 @@ func TestGenerateMusic_CustomScreens(t *testing.T) {
 // SAME job, not `civitai generate ""`.
 func TestGenerateMusic_ReattachInvocation(t *testing.T) {
 	o := customOpts()
-	if got, want := reattachInvocation(o), `--ecosystem Ace --music "`+jazz+`" --instrumental`; got != want {
+	if got, want := reattachInvocation(o), `--ecosystem "Ace" --music "`+jazz+`" --instrumental`; got != want {
 		t.Errorf("reattachInvocation = %q, want %q", got, want)
 	}
 	o.instrumental, o.lyricsPath = false, "/tmp/l.txt"
-	if got, want := reattachInvocation(o), `--ecosystem Ace --music "`+jazz+`" --lyrics "/tmp/l.txt"`; got != want {
+	if got, want := reattachInvocation(o), `--ecosystem "Ace" --music "`+jazz+`" --lyrics "/tmp/l.txt"`; got != want {
 		t.Errorf("reattachInvocation = %q, want %q", got, want)
 	}
 }

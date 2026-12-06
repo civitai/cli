@@ -168,6 +168,17 @@ output type or ecosystem (`orchestration-new.service.ts` `whatIfFromGraph`
 returns cost, transactions, ready, preparation and the substitution/warning
 records only).
 
+**The MUSIC key list has the same hole.** `aceEcosystem` plus
+`unsupportedAudioEcosystems` (`internal/cmd/generate_music.go`) mirror the audio
+hub's branch keys in civitai/civitai
+`src/shared/form-graph/generation/audio/hub.graph.ts:46-54` (`Ace`,
+`MiniMaxMusic3`, `YuE2`, `Sonilo`, `SeedAudio`) — checked at `42b38cae76`
+(2026-12-05). An audio engine added upstream after that is in neither list: it
+is not refused, goes out as `txt2img`, and is re-pointed at an image ecosystem
+and billed. Re-check both lists against that file whenever upstream adds an
+audio engine — and re-check this video list against `video/hub.graph.ts` at the
+same time, since the two hubs move together.
+
 **What it does NOT cover:** a NEW video ecosystem is neither driven nor refused
 until listed (it goes out as `txt2img`, exactly the pre-change hazard); and
 Wan/LTXV are refused because their handlers emit `suppressOutput` intermediate
