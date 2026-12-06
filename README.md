@@ -1802,7 +1802,8 @@ Every flag, offline: `civitai download --help`.
 ## Generate
 
 `civitai generate "<prompt>"` runs a text-to-image generation on Civitai's
-generator — or image-to-image / image-to-video with `--image` and `--ecosystem`.
+generator — or image-to-image / image-to-video with `--image` and `--ecosystem`,
+or music with `--ecosystem Ace`.
 
 > 🔴 **This spends real Buzz and cannot be undone.** A submitted generation is
 > charged the moment the orchestrator accepts it, and nothing local calls that
@@ -1871,6 +1872,17 @@ refused a still of a photoreal person (2026-12-04). `--checkpoint`,
 are listed in `civitai generate --help`. Other video ecosystems (Wan, LTXV,
 Flux3Video, HyV1) are refused rather than sent.
 
+**Music.** `--ecosystem Ace` (ACE Audio) is a `txt2music` job saved as audio
+(`.mp3` unless the server's file name says otherwise). With a prompt argument
+the server writes the lyrics, tempo and key itself with a chat model and sings
+them. With `--music "<description>"` instead (no prompt argument) you choose:
+`--lyrics <file>` to sing your words, or `--instrumental` for none — one of the
+two is required. `--duration <seconds>` sets the length (the server takes
+1–190, default 60, and refuses anything else at the estimate). `--image`,
+`--checkpoint`, `--lora`, `--quantity`, `--negative-prompt` and
+`--aspect-ratio` are refused on a music run, as are the other music engines
+(MiniMaxMusic3, YuE2, Sonilo, SeedAudio).
+
 ```bash
 # Price it. Spends nothing.
 civitai generate "a cat wearing sunglasses" --dry-run
@@ -1878,6 +1890,10 @@ civitai generate "a cat wearing sunglasses" --dry-run
 # Image-to-video: a 5 s clip from ./still.png, saved as ./clips/clip-1.mp4
 civitai generate "she raises the phone and smiles" --ecosystem Kling \
   --image ./still.png --duration 5 --out-dir ./clips --out-name 'clip-{n}{ext}' --yes --json
+
+# Music: a 40 s instrumental, saved as ./songs/track-1.mp3
+civitai generate --ecosystem Ace --music "light jazz, brushed drums, upright bass" \
+  --instrumental --duration 40 --out-dir ./songs --out-name 'track-{n}{ext}' --yes
 
 # Generate, refusing if the estimate exceeds 50 Buzz, and wait for the images
 civitai generate "a cat" --quantity 4 --max-cost 50 --yes --out-dir ./out
