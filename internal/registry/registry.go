@@ -15,6 +15,11 @@
 //   - Every failure — disabled, timeout, non-200, parse error, missing entity,
 //     an `end` or `error` event, a disallowed endpoint — returns the caller's
 //     fallback URL. Discovery failing never fails the command.
+//   - Each entity's registry signature (meta.signing) is verified when the
+//     snapshot is read, before it is cached (signing.go): verified, unsigned
+//     or invalid. Anonymous resolution ignores the status; a credentialed one
+//     (ResolveCredentialed) follows an endpoint off the exact base host only
+//     when it is verified. A key fetch that fails only means "not verified".
 //   - A validated answer is cached on disk (path supplied by the caller) with a
 //     TTL, keyed by URN, so a normal invocation makes no registry request.
 //   - A registry that failed is not asked again by the same Resolver (one
@@ -141,12 +146,23 @@ type Resolver struct {
 	failKey string
 	failErr error
 	down    map[string]bool
+	// keys are signers' key sets and seqs the highest seq accepted per URN
+	// (signing.go), loaded from and saved to the disk cache.
+	keys map[string]jwksEntry
+	seqs map[string]string
 }
 
 // entState is one URN's state in a snapshot.
 type entState struct {
 	endpoint string
 	schemaOK bool
+	// status is the entity's signature status, seq its accepted seq when
+	// verified, reason why it is not. The zero status counts as not verified.
+	status SigStatus
+	seq    string
+	reason string
+	// fields are the entity's raw members, kept only until it is verified.
+	fields map[string]json.RawMessage
 }
 
 // New builds a Resolver with the defaults, applying the EnvBaseURL and
@@ -229,8 +245,8 @@ func (r *Resolver) endpoint(ctx context.Context, schema, urn, fallback, pinHost 
 		return fb("its endpoint failed earlier in this run")
 	}
 	now := r.now()
-	if ep, ok := r.cached(urn, now); ok {
-		if err := checkPin(ep, pinHost); err != nil {
+	if ep, e, ok := r.cached(urn, now); ok {
+		if err := checkCredentialHost(ep, pinHost, e.Status, e.Reason); err != nil {
 			return fb(err.Error())
 		}
 		return Resolution{URL: ep, Source: SourceCache}
@@ -261,7 +277,7 @@ func (r *Resolver) endpoint(ctx context.Context, schema, urn, fallback, pinHost 
 	if err := r.validate(ep); err != nil {
 		return fb(err.Error())
 	}
-	if err := checkPin(ep, pinHost); err != nil {
+	if err := checkCredentialHost(ep, pinHost, snap[urn].status, snap[urn].reason); err != nil {
 		return fb(err.Error())
 	}
 	return Resolution{URL: ep, Source: SourceRegistry}
@@ -277,22 +293,23 @@ func (r *Resolver) Resolve(ctx context.Context, urn string) (endpoint, source st
 }
 
 // ResolveCredentialed is Resolve for a request that carries the user's
-// credential. On top of Resolve's checks, the endpoint's host (port included)
-// must be EXACTLY baseURL's host — the host the CLI already sends that
-// credential to (https://civitai.com in production) — so a registry answer can
-// move the route on that host but cannot hand the credential to any other
-// civitai.com host. Anything else is rejected and the fallback used — but the
-// fallback is checked against the same pin: when it is not on baseURL's host
-// either (a non-production base such as https://civitai.red, whose fallback
-// would be https://civitai.com/...), ResolveCredentialed returns an ERROR and
-// no endpoint, and the caller keeps its own BaseURL-relative URL. So no answer
-// of ResolveCredentialed ever names a host other than baseURL's. A baseURL that
-// does not parse to an https URL with a host pins nothing open: every
-// candidate, the fallback included, is rejected and an error returned.
+// credential. On top of Resolve's checks, the endpoint's host must be either
 //
-// This is deliberately narrower than the *.civitai.com allowlist anonymous
-// resolution uses, until the registry's service entities are signed (the
-// registered-services phase, step 1b); it widens then.
+//   - EXACTLY baseURL's host (port included) — the host the CLI already sends
+//     that credential to (https://civitai.com in production), signed or not; or
+//   - another civitai.com host (no explicit port), only when the entity that
+//     advertised it carried a VERIFIED signature (signing.go) and baseURL's own
+//     host is a civitai.com host too.
+//
+// So an unsigned (or invalidly signed) registry answer can move the route on
+// the base host but cannot hand the credential to any other host. Anything
+// else is rejected and the fallback used — but the fallback is never signed,
+// so it is checked against the exact base host: when it is not on baseURL's
+// host (a non-production base such as https://civitai.red, whose fallback
+// would be https://civitai.com/...), ResolveCredentialed returns an ERROR and
+// no endpoint, and the caller keeps its own BaseURL-relative URL. A baseURL
+// that does not parse to an https URL with a host pins nothing open: every
+// candidate, the fallback included, is rejected and an error returned.
 func (r *Resolver) ResolveCredentialed(ctx context.Context, urn, baseURL string) (endpoint, source string, err error) {
 	pin := "\x00unpinnable"
 	if u, perr := url.Parse(baseURL); perr == nil && u.Scheme == "https" && u.Host != "" {
@@ -308,7 +325,7 @@ func (r *Resolver) resolve(ctx context.Context, urn, pinHost string) (endpoint, 
 		return "", string(SourceFallback), fmt.Errorf("no endpoint for %s: %s", urn, res.Reason)
 	}
 	if res.Source == SourceFallback {
-		if perr := checkPin(res.URL, pinHost); perr != nil {
+		if perr := checkCredentialHost(res.URL, pinHost, "", "the fallback is not signed"); perr != nil {
 			return "", string(SourceFallback), fmt.Errorf("fallback for %s is off the base host (%v); %s", urn, perr, res.Reason)
 		}
 	}
@@ -336,9 +353,18 @@ func (r *Resolver) ttl() time.Duration {
 	return DefaultTTL
 }
 
-// checkPin rejects ep unless pinHost is "" or ep's host (port included,
-// case-insensitive) is exactly pinHost.
-func checkPin(ep, pinHost string) error {
+// credentialHostSuffix is the only domain a verified listing may move a
+// credentialed call to, off the base host. A constant, not
+// AllowedHostSuffixes: widening what anonymous discovery accepts must not widen
+// where a credential goes.
+const credentialHostSuffix = "civitai.com"
+
+// checkCredentialHost rejects ep unless pinHost is "" (no credential), or ep's
+// host (port included, case-insensitive) is exactly pinHost, or — off the base
+// host — status is StatusVerified, ep is https on a civitai.com host with no
+// explicit port, and pinHost is itself a civitai.com host with no port.
+// reason says why an entity is not verified, for the error.
+func checkCredentialHost(ep, pinHost string, status SigStatus, reason string) error {
 	if pinHost == "" {
 		return nil
 	}
@@ -346,8 +372,23 @@ func checkPin(ep, pinHost string) error {
 	if err != nil {
 		return fmt.Errorf("endpoint %q does not parse: %v", ep, err)
 	}
-	if h := strings.ToLower(u.Host); h != pinHost {
-		return fmt.Errorf("endpoint host %q is not the base host %q a credential may be sent to", h, pinHost)
+	h := strings.ToLower(u.Host)
+	if h == pinHost {
+		return nil
+	}
+	if status != StatusVerified {
+		if status == "" {
+			status = StatusUnsigned
+		}
+		why := string(status)
+		if reason != "" {
+			why += ": " + reason
+		}
+		return fmt.Errorf("endpoint host %q is not the base host %q a credential may be sent to, and its listing is not verified (%s)", h, pinHost, why)
+	}
+	if u.Scheme != "https" || u.Port() != "" || !onSuffix(u.Hostname(), credentialHostSuffix) ||
+		strings.Contains(pinHost, ":") || !onSuffix(pinHost, credentialHostSuffix) {
+		return fmt.Errorf("endpoint host %q is verified but neither it nor the base host %q may carry a credential off the base host", h, pinHost)
 	}
 	return nil
 }
@@ -411,7 +452,9 @@ func (r *Resolver) validate(ep string) error {
 	return fmt.Errorf("endpoint host %q is not on an allowed suffix (%s)", host, strings.Join(r.AllowedHostSuffixes, ", "))
 }
 
-// sseEntity is the part of an upsert's entity this consumer reads.
+// sseEntity is the part of an upsert's entity this consumer resolves from.
+// The signature is checked over the entity's raw members (entState.fields),
+// parsed separately, so nothing here decides what was signed.
 type sseEntity struct {
 	URN     string   `json:"urn"`
 	Schemas []string `json:"schemas"`
@@ -421,14 +464,16 @@ type sseEntity struct {
 }
 
 // fetch subscribes to schema, reads the snapshot up to `live`, and returns
-// every entity in it. Upserts and deletes are applied in order, so a delete
-// after an upsert leaves that URN missing.
-func (r *Resolver) fetch(ctx context.Context, schema string) (map[string]entState, error) {
+// every entity in it, each with its signature status (verifySnapshot) set
+// before anything is cached. Upserts and deletes are applied in order, so a
+// delete after an upsert leaves that URN missing. Verification has its own
+// Timeout budget and never fails the fetch.
+func (r *Resolver) fetch(parent context.Context, schema string) (map[string]entState, error) {
 	timeout := r.Timeout
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 
 	base, err := url.Parse(strings.TrimRight(r.BaseURL, "/") + "/subscribe")
@@ -494,12 +539,19 @@ func (r *Resolver) fetch(ctx context.Context, schema string) (map[string]entStat
 			var d struct {
 				Entity *sseEntity `json:"entity"`
 			}
+			var raw struct {
+				Entity map[string]json.RawMessage `json:"entity"`
+			}
 			if err := json.Unmarshal([]byte(payload), &d); err != nil || d.Entity == nil {
+				return nil, fmt.Errorf("registry sent a malformed upsert")
+			}
+			if err := json.Unmarshal([]byte(payload), &raw); err != nil {
 				return nil, fmt.Errorf("registry sent a malformed upsert")
 			}
 			snap[d.Entity.URN] = entState{
 				endpoint: d.Entity.Body.Endpoint,
 				schemaOK: contains(d.Entity.Schemas, schema),
+				fields:   raw.Entity,
 			}
 		case "delete":
 			var d struct {
@@ -510,6 +562,8 @@ func (r *Resolver) fetch(ctx context.Context, schema string) (map[string]entStat
 			}
 			delete(snap, d.URN)
 		case "live":
+			cancel() // the stream is done; verification has its own budget
+			r.verifySnapshot(parent, snap)
 			return snap, nil
 		case "end":
 			return nil, fmt.Errorf("registry ended the stream before live")
@@ -544,6 +598,12 @@ type cacheEntry struct {
 	Endpoint  string    `json:"endpoint"`
 	Registry  string    `json:"registry"`
 	FetchedAt time.Time `json:"fetched_at"`
+	// Status is the entity's signature status when it was fetched (only
+	// fetch sets it, after verifying); "" — an entry from an older CLI —
+	// counts as not verified.
+	Status SigStatus `json:"status,omitempty"`
+	Seq    string    `json:"seq,omitempty"`
+	Reason string    `json:"status_reason,omitempty"`
 }
 
 type cacheFile struct {
@@ -551,6 +611,10 @@ type cacheFile struct {
 	// Negative records a registry read that failed, so later processes do not
 	// each spend the bounded wait on it again until NegativeTTL has passed.
 	Negative *negativeEntry `json:"negative,omitempty"`
+	// Keys are signers' key sets by iss; Seqs the highest seq accepted per
+	// URN. Both outlive the entries' TTL and Forget.
+	Keys map[string]jwksEntry `json:"keys,omitempty"`
+	Seqs map[string]string    `json:"seqs,omitempty"`
 }
 
 // negativeEntry is a failed registry read.
@@ -607,20 +671,20 @@ func (r *Resolver) readCache() cacheFile {
 	return c
 }
 
-// cached returns a fresh, still-valid cached endpoint. The endpoint is
-// re-validated: the cache file is on disk and may have been edited.
-func (r *Resolver) cached(urn string, now time.Time) (string, bool) {
+// cached returns a fresh, still-valid cached endpoint and its entry. The
+// endpoint is re-validated: the cache file is on disk and may have been edited.
+func (r *Resolver) cached(urn string, now time.Time) (string, cacheEntry, bool) {
 	e, ok := r.readCache().Entries[urn]
 	if !ok || e.Registry != r.BaseURL || e.FetchedAt.IsZero() {
-		return "", false
+		return "", cacheEntry{}, false
 	}
 	if age := now.Sub(e.FetchedAt); age < 0 || age >= r.ttl() {
-		return "", false
+		return "", cacheEntry{}, false
 	}
 	if r.validate(e.Endpoint) != nil {
-		return "", false
+		return "", cacheEntry{}, false
 	}
-	return e.Endpoint, true
+	return e.Endpoint, e, true
 }
 
 // storeSnapshot caches every entity of snap that is usable (carries the
@@ -638,7 +702,27 @@ func (r *Resolver) storeSnapshot(snap map[string]entState, now time.Time) {
 		if !e.schemaOK || e.endpoint == "" || r.validate(e.endpoint) != nil {
 			continue
 		}
-		c.Entries[urn] = cacheEntry{Endpoint: e.endpoint, Registry: r.BaseURL, FetchedAt: now}
+		ce := cacheEntry{Endpoint: e.endpoint, Registry: r.BaseURL, FetchedAt: now, Status: e.status, Reason: e.reason}
+		if e.status == StatusVerified {
+			ce.Seq = e.seq
+		}
+		c.Entries[urn] = ce
+	}
+	if len(r.keys) > 0 && c.Keys == nil {
+		c.Keys = map[string]jwksEntry{}
+	}
+	for iss, k := range r.keys {
+		if cur, ok := c.Keys[iss]; !ok || k.FetchedAt.After(cur.FetchedAt) {
+			c.Keys[iss] = k
+		}
+	}
+	if len(r.seqs) > 0 && c.Seqs == nil {
+		c.Seqs = map[string]string{}
+	}
+	for urn, s := range r.seqs {
+		if s > c.Seqs[urn] {
+			c.Seqs[urn] = s
+		}
 	}
 	if c.Negative != nil && c.Negative.Registry == r.BaseURL {
 		c.Negative = nil

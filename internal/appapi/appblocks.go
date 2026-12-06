@@ -670,7 +670,8 @@ func (c *Client) appSubmitBase(ctx context.Context) (base string, resolved bool)
 		return fixed, false
 	}
 	// Every app-submit request carries the user's credential, so the endpoint
-	// is pinned to BaseURL's host (ResolveCredentialed).
+	// is resolved credentialed (ResolveCredentialed): BaseURL's host, or a
+	// civitai.com host whose registry listing carries a verified signature.
 	ep, _, err := c.Services.ResolveCredentialed(ctx, AppSubmitURN, c.BaseURL)
 	if err != nil || ep == "" {
 		return fixed, false
@@ -681,8 +682,10 @@ func (c *Client) appSubmitBase(ctx context.Context) (base string, resolved bool)
 
 // appSubmitDown reports whether a request's outcome says the app-submit
 // endpoint itself is failing: it answered a 5xx. A transport error is not
-// failed over — under the base-host pin the fallback is the same host and port,
-// so a retry there is only a second dial — and a 4xx is the service's answer.
+// failed over — when the endpoint is on the base host the fallback is the same
+// host and port, so a retry there is only a second dial (an endpoint on a
+// verified sibling host is the exception this predicate does not yet
+// distinguish) — and a 4xx is the service's answer.
 func appSubmitDown(status int, err error) bool {
 	return err == nil && status >= 500
 }
@@ -1223,9 +1226,9 @@ func (c *Client) SubmitVersion(ctx context.Context, zipBytes []byte, slug, versi
 	// 🔴 A SUBMIT IS NOT IDEMPOTENT, so it is NEVER replayed at the fixed URL.
 	// A resolved endpoint that answered 5xx is failed over (cache dropped, the
 	// rest of this run uses the fallback) and the error is returned as it
-	// always was. A transport failure is not failed over: under the base-host
-	// pin (ResolveCredentialed) the fallback is the same host and port, so a
-	// second attempt there would only be a second dial of the same POST.
+	// always was. A transport failure is not failed over (appSubmitDown): on
+	// the base host the fallback is the same host and port, so a second
+	// attempt there would only be a second dial of the same POST.
 	if resolved && appSubmitDown(status, err) {
 		c.Services.FailOver(AppSubmitURN)
 	}

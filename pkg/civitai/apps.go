@@ -28,7 +28,8 @@ func (c *Client) getCatalogInto(ctx context.Context, sub string, q url.Values, o
 	endpoint := fixed
 	if c.Services != nil {
 		// Every CLI catalog read is login-gated, so the endpoint is always
-		// resolved credentialed: pinned to BaseURL's host.
+		// resolved credentialed: BaseURL's host, or a civitai.com host whose
+		// registry listing carries a verified signature.
 		if ep, _, err := c.Services.ResolveCredentialed(ctx, AppCatalogURN, c.BaseURL); err == nil && ep != "" {
 			endpoint = strings.TrimRight(ep, "/")
 		}
@@ -50,9 +51,11 @@ func (c *Client) getCatalogInto(ctx context.Context, sub string, q url.Values, o
 
 // endpointDown reports whether a request's outcome says the endpoint itself is
 // failing: it answered a 5xx (getWithRetry reports an exhausted 502/503/504 as
-// that status WITH an error). A transport error is not failed over — under the
-// base-host pin the fallback is the same host and port, so a retry there is
-// only a second dial — and a 4xx is the service's answer.
+// that status WITH an error). A transport error is not failed over — when the
+// endpoint is on the base host the fallback is the same host and port, so a
+// retry there is only a second dial (an endpoint on a verified sibling host is
+// the exception this predicate does not yet distinguish) — and a 4xx is the
+// service's answer.
 func endpointDown(status int, _ error) bool {
 	return status >= 500
 }
