@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -24,7 +23,8 @@ import (
 //
 //  1. trusts iss only for its own namespace (urn:<iss>:…);
 //  2. finds the key by kid through https://<iss>/.well-known/oauth-protected-resource
-//     → jwks_uri, cached by its HTTP cache headers, fetched again for an
+//     → jwks_uri, kept in memory for the life of the process (a CLI run; the
+//     snapshot itself is read at most once a day) and fetched again for an
 //     unknown kid;
 //  3. checks the signature over the payload REBUILT from parsed values (a
 //     relay re-serialises JSON, so raw bytes are never compared);
@@ -48,15 +48,8 @@ const (
 	StatusInvalid SigStatus = "invalid"
 )
 
-// Key-fetch bounds.
-const (
-	// maxKeyDocBytes caps the metadata and JWKS documents (each is < 1 KiB).
-	maxKeyDocBytes = 64 << 10
-	// DefaultKeyTTL is how long a JWKS is reused when its response names no
-	// max-age; MaxKeyTTL caps a max-age the signer sends.
-	DefaultKeyTTL = time.Hour
-	MaxKeyTTL     = 24 * time.Hour
-)
+// maxKeyDocBytes caps the metadata and JWKS documents (each is < 1 KiB).
+const maxKeyDocBytes = 64 << 10
 
 // jwk is the part of a JWKS key this verifier reads.
 type jwk struct {
@@ -68,15 +61,9 @@ type jwk struct {
 	Use string `json:"use,omitempty"`
 }
 
-// jwksEntry is a signer's key set as cached (in memory and on disk).
+// jwksEntry is a signer's key set, held in memory for the process.
 type jwksEntry struct {
-	Keys      []jwk     `json:"keys"`
-	FetchedAt time.Time `json:"fetched_at"`
-	ExpiresAt time.Time `json:"expires_at"`
-}
-
-func (e jwksEntry) fresh(now time.Time) bool {
-	return !e.FetchedAt.IsZero() && !now.Before(e.FetchedAt) && now.Before(e.ExpiresAt)
+	Keys []jwk
 }
 
 // key returns the Ed25519 public key named kid, if the set holds a usable one.
@@ -257,12 +244,12 @@ func signingPayload(urn string, fields map[string]json.RawMessage, seq string) (
 	return canonicalize(p)
 }
 
-// key returns iss's public key kid: from a fresh cached key set, else from the
-// network — and from the network again, once per pass, for a kid the cached
-// set does not hold.
+// key returns iss's public key kid: from the key set this process already
+// fetched, else from the network — and from the network again, once per pass,
+// for a kid the held set does not have.
 func (p *verifyPass) key(iss, kid string) (ed25519.PublicKey, error) {
 	r := p.r
-	if e, ok := r.keys[iss]; ok && e.fresh(p.now) {
+	if e, ok := r.keys[iss]; ok {
 		if k, ok := e.key(kid); ok {
 			return k, nil
 		}
@@ -270,7 +257,7 @@ func (p *verifyPass) key(iss, kid string) (ed25519.PublicKey, error) {
 	err, tried := p.fetched[iss]
 	if !tried {
 		var e jwksEntry
-		e, err = r.fetchKeys(p.ctx, iss, p.now)
+		e, err = r.fetchKeys(p.ctx, iss)
 		p.fetched[iss] = err
 		if err == nil {
 			if r.keys == nil {
@@ -292,9 +279,9 @@ func (p *verifyPass) key(iss, kid string) (ed25519.PublicKey, error) {
 
 // fetchKeys reads iss's protected resource metadata and the JWKS it names.
 // The jwks_uri must be https on iss itself.
-func (r *Resolver) fetchKeys(ctx context.Context, iss string, now time.Time) (jwksEntry, error) {
+func (r *Resolver) fetchKeys(ctx context.Context, iss string) (jwksEntry, error) {
 	metaURL := "https://" + iss + "/.well-known/oauth-protected-resource"
-	b, _, err := r.getKeyDoc(ctx, metaURL)
+	b, err := r.getKeyDoc(ctx, metaURL)
 	if err != nil {
 		return jwksEntry{}, err
 	}
@@ -317,7 +304,7 @@ func (r *Resolver) fetchKeys(ctx context.Context, iss string, now time.Time) (jw
 	if err != nil || ju.Scheme != "https" || ju.User != nil || ju.Port() != "" || !strings.EqualFold(ju.Hostname(), iss) {
 		return jwksEntry{}, fmt.Errorf("jwks_uri %q is not https on %s", md.JWKSURI, iss)
 	}
-	b, hdr, err := r.getKeyDoc(ctx, ju.String())
+	b, err = r.getKeyDoc(ctx, ju.String())
 	if err != nil {
 		return jwksEntry{}, err
 	}
@@ -327,37 +314,14 @@ func (r *Resolver) fetchKeys(ctx context.Context, iss string, now time.Time) (jw
 	if err := json.Unmarshal(b, &set); err != nil {
 		return jwksEntry{}, errors.New("jwks is not JSON")
 	}
-	return jwksEntry{Keys: set.Keys, FetchedAt: now, ExpiresAt: now.Add(keyTTL(hdr.Get("Cache-Control")))}, nil
-}
-
-// keyTTL is how long a JWKS response may be reused: its max-age (capped at
-// MaxKeyTTL), 0 for no-store/no-cache, DefaultKeyTTL when it says nothing.
-func keyTTL(cc string) time.Duration {
-	ttl := DefaultKeyTTL
-	for _, d := range strings.Split(cc, ",") {
-		d = strings.ToLower(strings.TrimSpace(d))
-		switch {
-		case d == "no-store" || d == "no-cache":
-			return 0
-		case strings.HasPrefix(d, "max-age="):
-			n, err := strconv.Atoi(strings.Trim(strings.TrimPrefix(d, "max-age="), `"`))
-			if err != nil || n < 0 {
-				continue
-			}
-			ttl = time.Duration(n) * time.Second
-		}
-	}
-	if ttl > MaxKeyTTL {
-		ttl = MaxKeyTTL
-	}
-	return ttl
+	return jwksEntry{Keys: set.Keys}, nil
 }
 
 // getKeyDoc GETs a small JSON document under the byte cap.
-func (r *Resolver) getKeyDoc(ctx context.Context, u string) ([]byte, http.Header, error) {
+func (r *Resolver) getKeyDoc(ctx context.Context, u string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
 	client := r.HTTPClient
@@ -366,20 +330,20 @@ func (r *Resolver) getKeyDoc(ctx context.Context, u string) ([]byte, http.Header
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%s unreachable: %v", u, err)
+		return nil, fmt.Errorf("%s unreachable: %v", u, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, nil, fmt.Errorf("%s answered HTTP %d", u, resp.StatusCode)
+		return nil, fmt.Errorf("%s answered HTTP %d", u, resp.StatusCode)
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxKeyDocBytes+1))
 	if err != nil {
-		return nil, nil, fmt.Errorf("%s: %v", u, err)
+		return nil, fmt.Errorf("%s: %v", u, err)
 	}
 	if len(b) > maxKeyDocBytes {
-		return nil, nil, fmt.Errorf("%s is over %d bytes", u, maxKeyDocBytes)
+		return nil, fmt.Errorf("%s is over %d bytes", u, maxKeyDocBytes)
 	}
-	return b, resp.Header, nil
+	return b, nil
 }
 
 // hostAllowed reports whether host is on an allowed suffix.
@@ -398,8 +362,8 @@ func onSuffix(host, suffix string) bool {
 	return s != "" && (host == s || strings.HasSuffix(host, "."+s))
 }
 
-// verifySnapshot sets the signature status of every entity of snap. The keys
-// and accepted seqs persisted by earlier runs are loaded first; the seq of
+// verifySnapshot sets the signature status of every entity of snap. The
+// accepted seqs persisted by earlier runs are loaded first; the seq of
 // each verified entity becomes its URN's accepted seq.
 func (r *Resolver) verifySnapshot(ctx context.Context, snap map[string]entState) {
 	timeout := r.Timeout
@@ -423,8 +387,8 @@ func (r *Resolver) verifySnapshot(ctx context.Context, snap map[string]entState)
 	}
 }
 
-// loadSigState merges the on-disk key sets and accepted seqs into memory. A
-// seq only ever grows; a key set is taken from disk when it is newer.
+// loadSigState merges the on-disk accepted seqs into memory; a seq only ever
+// grows. (Key sets are never persisted.)
 func (r *Resolver) loadSigState() {
 	if r.seqs == nil {
 		r.seqs = map[string]string{}
@@ -436,11 +400,6 @@ func (r *Resolver) loadSigState() {
 	for urn, s := range c.Seqs {
 		if s > r.seqs[urn] {
 			r.seqs[urn] = s
-		}
-	}
-	for iss, e := range c.Keys {
-		if cur, ok := r.keys[iss]; !ok || e.FetchedAt.After(cur.FetchedAt) {
-			r.keys[iss] = e
 		}
 	}
 }

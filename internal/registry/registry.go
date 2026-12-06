@@ -146,8 +146,8 @@ type Resolver struct {
 	failKey string
 	failErr error
 	down    map[string]bool
-	// keys are signers' key sets and seqs the highest seq accepted per URN
-	// (signing.go), loaded from and saved to the disk cache.
+	// keys are signers' key sets, held for the process; seqs the highest seq
+	// accepted per URN, loaded from and saved to the disk cache (signing.go).
 	keys map[string]jwksEntry
 	seqs map[string]string
 }
@@ -611,10 +611,9 @@ type cacheFile struct {
 	// Negative records a registry read that failed, so later processes do not
 	// each spend the bounded wait on it again until NegativeTTL has passed.
 	Negative *negativeEntry `json:"negative,omitempty"`
-	// Keys are signers' key sets by iss; Seqs the highest seq accepted per
-	// URN. Both outlive the entries' TTL and Forget.
-	Keys map[string]jwksEntry `json:"keys,omitempty"`
-	Seqs map[string]string    `json:"seqs,omitempty"`
+	// Seqs is the highest seq accepted per URN. It outlives the entries' TTL
+	// and Forget.
+	Seqs map[string]string `json:"seqs,omitempty"`
 }
 
 // negativeEntry is a failed registry read.
@@ -707,14 +706,6 @@ func (r *Resolver) storeSnapshot(snap map[string]entState, now time.Time) {
 			ce.Seq = e.seq
 		}
 		c.Entries[urn] = ce
-	}
-	if len(r.keys) > 0 && c.Keys == nil {
-		c.Keys = map[string]jwksEntry{}
-	}
-	for iss, k := range r.keys {
-		if cur, ok := c.Keys[iss]; !ok || k.FetchedAt.After(cur.FetchedAt) {
-			c.Keys[iss] = k
-		}
 	}
 	if len(r.seqs) > 0 && c.Seqs == nil {
 		c.Seqs = map[string]string{}

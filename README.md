@@ -1482,11 +1482,13 @@ civitai app search panorama --verbose   # stderr: which endpoint, and from where
   falls back. An unsigned entry, or one whose signature or key fetch fails,
   never breaks a command — it is only not followed off the base host. (`app
   search` sends no credential and accepts any `https` host on `civitai.com`.) A
-  catalog or submissions request whose discovered endpoint answers a 5xx is
-  retried once at the fallback, and the rest of the run uses it; no HTTP answer
-  is returned as an error. A submit upload is never
-  retried: after a 5xx the endpoint is dropped for the rest of the run, but the
-  upload is not repeated, because the submission may already exist. Discovery
+  catalog or submissions request whose discovered endpoint answers a 5xx — or,
+  on a host other than the fallback's, gives no HTTP answer at all — is retried
+  once at the fallback, and the rest of the run uses it; no HTTP answer from an
+  endpoint on the base host itself is returned as an error, since the fallback
+  is the same host. A submit upload is never retried: after a 5xx or no HTTP
+  answer the endpoint is dropped for the rest of the run, but the upload is not
+  repeated, because the submission may already exist. Discovery
   is used only on the default base: with `CIVITAI_BASE_URL` set, every route
   stays on that base as before. `CIVITAI_SUBMIT_PATH` turns discovery off for
   the `submit-version` upload only; `submissions` (`app status`, the submit

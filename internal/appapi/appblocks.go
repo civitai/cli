@@ -680,14 +680,14 @@ func (c *Client) appSubmitBase(ctx context.Context) (base string, resolved bool)
 	return ep, ep != fixed
 }
 
-// appSubmitDown reports whether a request's outcome says the app-submit
-// endpoint itself is failing: it answered a 5xx. A transport error is not
-// failed over — when the endpoint is on the base host the fallback is the same
-// host and port, so a retry there is only a second dial (an endpoint on a
-// verified sibling host is the exception this predicate does not yet
-// distinguish) — and a 4xx is the service's answer.
-func appSubmitDown(status int, err error) bool {
-	return err == nil && status >= 500
+// submitPostDown reports whether the submit-version POST's outcome says the
+// app-submit endpoint is failing, so it is failed over (cache dropped, the rest
+// of the run uses the fallback): a 5xx, or ANY transport error — no HTTP
+// answer. Failing over is not a replay: the POST is never sent twice. (The
+// idempotent submissions GET uses civitai.ResolvedEndpointDown instead, which
+// also decides its one retry.)
+func submitPostDown(status int, err error) bool {
+	return (err == nil && status >= 500) || (status == 0 && civitai.IsTransportError(err))
 }
 
 // submitTimeout governs the submit-version upload specifically. A submit
@@ -1226,10 +1226,10 @@ func (c *Client) SubmitVersion(ctx context.Context, zipBytes []byte, slug, versi
 	// 🔴 A SUBMIT IS NOT IDEMPOTENT, so it is NEVER replayed at the fixed URL.
 	// A resolved endpoint that answered 5xx is failed over (cache dropped, the
 	// rest of this run uses the fallback) and the error is returned as it
-	// always was. A transport failure is not failed over (appSubmitDown): on
-	// the base host the fallback is the same host and port, so a second
-	// attempt there would only be a second dial of the same POST.
-	if resolved && appSubmitDown(status, err) {
+	// always was. A transport failure (no HTTP answer) is failed over the same
+	// way — the endpoint may be a verified sibling host that is down — but the
+	// POST is still not replayed, and the error below is returned unchanged.
+	if resolved && submitPostDown(status, err) {
 		c.Services.FailOver(AppSubmitURN)
 	}
 	if err != nil {
@@ -1657,7 +1657,8 @@ func (c *Client) submissionsURL(base, id, blockID string) string {
 
 // submissionsGet GETs the submissions route with the given selectors at the
 // app-submit base. A resolved base that answers a 5xx is failed over and the
-// GET (idempotent) is retried ONCE at BaseURL.
+// GET (idempotent) is retried ONCE at BaseURL; so is one that gave no HTTP
+// answer from a host other than BaseURL's (civitai.ResolvedEndpointDown).
 func (c *Client) submissionsGet(ctx context.Context, id, blockID string) (int, []byte, error) {
 	get := func(base string) (int, []byte, error) {
 		return c.authedDo(ctx, func() (*http.Request, error) {
@@ -1666,7 +1667,7 @@ func (c *Client) submissionsGet(ctx context.Context, id, blockID string) (int, [
 	}
 	base, resolved := c.appSubmitBase(ctx)
 	status, raw, err := get(base)
-	if resolved && appSubmitDown(status, err) {
+	if resolved && civitai.ResolvedEndpointDown(ctx, base, c.BaseURL+appSubmitRoutePrefix, status, err) {
 		c.Services.FailOver(AppSubmitURN)
 		status, raw, err = get(c.BaseURL + appSubmitRoutePrefix)
 	}

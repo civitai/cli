@@ -37,6 +37,8 @@ type recordingRT struct {
 	urls []string
 	fail map[string]int
 	body string
+	// onRT, when set, runs before each answer (a test cancels its ctx here).
+	onRT func()
 }
 
 const failTransport = -1
@@ -45,7 +47,11 @@ func (rt *recordingRT) RoundTrip(req *http.Request) (*http.Response, error) {
 	rt.mu.Lock()
 	rt.urls = append(rt.urls, req.URL.String())
 	code := rt.fail[req.URL.Host]
+	onRT := rt.onRT
 	rt.mu.Unlock()
+	if onRT != nil {
+		onRT()
+	}
 	if code == failTransport {
 		return nil, &url.Error{Op: "Get", URL: req.URL.String(), Err: errors.New("connection refused")}
 	}
@@ -127,10 +133,10 @@ func TestCatalogURLComposition(t *testing.T) {
 	}
 }
 
-// TestCatalogFailsOverOnDownEndpoint: a resolved endpoint answering a 5xx is
-// failed over and the request retried ONCE at BaseURL. No HTTP answer is not
-// failed over (under the base-host pin the fallback is the same host), and a
-// 4xx is the catalog's answer.
+// TestCatalogFailsOverOnDownEndpoint: a resolved endpoint answering a 5xx, or
+// giving no HTTP answer from a host other than the fallback's (a verified
+// sibling host), is failed over and the request retried ONCE at BaseURL. A 4xx
+// is the catalog's answer.
 func TestCatalogFailsOverOnDownEndpoint(t *testing.T) {
 	const moved = "catalog-5d1e.civitai.com"
 	for _, tc := range []struct {
@@ -140,7 +146,7 @@ func TestCatalogFailsOverOnDownEndpoint(t *testing.T) {
 	}{
 		{"500", 500, true},
 		{"503 after retries", 503, true},
-		{"no HTTP answer", failTransport, false},
+		{"no HTTP answer from a sibling host", failTransport, true},
 		{"404 is an answer", 404, false},
 		{"400 is an answer", 400, false},
 	} {
@@ -199,6 +205,75 @@ func TestCatalogAlwaysResolvesCredentialed(t *testing.T) {
 		}
 		if strings.Join(svc.credBases, ",") != "https://civitai.com" {
 			t.Errorf("token %q: credentialed lookups %v, want one pinned to https://civitai.com", token, svc.credBases)
+		}
+	}
+}
+
+// TestCatalogTransportErrorOnTheBaseHostIsNotRetried: a resolved endpoint on
+// the fallback's own host (another path) that gives no HTTP answer is NOT
+// failed over — the fallback is the same host and port, so retrying there is
+// only a second dial — and the fixed URL is never requested.
+func TestCatalogTransportErrorOnTheBaseHostIsNotRetried(t *testing.T) {
+	svc := &fakeServices{endpoint: "https://civitai.com/v2/apps", source: "registry"}
+	rt := &recordingRT{body: catalogDetailBody, fail: map[string]int{"civitai.com": failTransport}}
+	c := catalogClient(t, "https://civitai.com", svc, rt)
+	if _, _, err := c.GetApp(context.Background(), "my-app"); err == nil {
+		t.Fatal("the failure was not returned")
+	}
+	for _, u := range rt.urls {
+		if u != "https://civitai.com/v2/apps/my-app" {
+			t.Errorf("requested %q: a second dial at the fallback", u)
+		}
+	}
+	if len(rt.urls) == 0 || len(svc.failedOver) != 0 {
+		t.Errorf("urls=%v failOver=%v; want the endpoint dialled and no fail-over", rt.urls, svc.failedOver)
+	}
+}
+
+// TestCatalogCancelledContextIsNotFailedOver: a sibling-host transport error
+// that arrives while the caller's context is cancelled says nothing about the
+// endpoint: no fail-over, no retry at the fallback.
+func TestCatalogCancelledContextIsNotFailedOver(t *testing.T) {
+	const moved = "catalog-5d1e.civitai.com"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	svc := &fakeServices{endpoint: "https://" + moved + "/api/v1/apps", source: "registry"}
+	rt := &recordingRT{body: catalogDetailBody, fail: map[string]int{moved: failTransport}, onRT: cancel}
+	c := catalogClient(t, "https://civitai.com", svc, rt)
+	if _, _, err := c.GetApp(ctx, "my-app"); err == nil {
+		t.Fatal("the failure was not returned")
+	}
+	if len(svc.failedOver) != 0 || strings.Contains(strings.Join(rt.urls, " "), "https://civitai.com/") {
+		t.Errorf("urls=%v failOver=%v; want no fail-over and no fallback request", rt.urls, svc.failedOver)
+	}
+}
+
+func TestResolvedEndpointDown(t *testing.T) {
+	transport := &url.Error{Op: "Get", URL: "https://x", Err: errors.New("connection refused")}
+	live := context.Background()
+	dead, cancel := context.WithCancel(context.Background())
+	cancel()
+	const sib, base, fb = "https://catalog.civitai.com/api/v1/apps", "https://civitai.com/v2/apps", "https://civitai.com/api/v1/apps"
+	for _, tc := range []struct {
+		name     string
+		ctx      context.Context
+		ep       string
+		status   int
+		err      error
+		wantDown bool
+	}{
+		{"5xx", live, base, 503, nil, true},
+		{"5xx with error (exhausted retries)", live, base, 502, errors.New("x"), true},
+		{"4xx", live, sib, 404, nil, false},
+		{"transport, sibling host", live, sib, 0, transport, true},
+		{"transport, same host", live, base, 0, transport, false},
+		{"transport, same host other case", live, "https://CIVITAI.com/x", 0, transport, false},
+		{"transport, sibling, ctx cancelled", dead, sib, 0, transport, false},
+		{"non-transport error, sibling", live, sib, 0, errors.New("token source failed"), false},
+		{"ok", live, sib, 200, nil, false},
+	} {
+		if got := ResolvedEndpointDown(tc.ctx, tc.ep, fb, tc.status, tc.err); got != tc.wantDown {
+			t.Errorf("%s: down=%v, want %v", tc.name, got, tc.wantDown)
 		}
 	}
 }

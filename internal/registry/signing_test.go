@@ -82,7 +82,8 @@ func sseHandler(body func() string) http.Handler {
 }
 
 // keyHost serves a signer's RFC 9728 metadata and JWKS. jwks is read on each
-// request; cc is the JWKS response's Cache-Control.
+// request; cc is the JWKS response's Cache-Control (ignored by the verifier,
+// which holds keys per process; set to show a max-age does not matter).
 func keyHost(meta string, jwks func() string, cc string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -498,10 +499,11 @@ func TestSeqRollbackIsRefused(t *testing.T) {
 	}
 }
 
-// TestKeysAreCachedAndRefetchedForUnknownKid: a second process within the
-// JWKS max-age verifies from the disk cache (no key request); after it, or for
-// a kid the fresh cached set lacks, the keys are fetched again.
-func TestKeysAreCachedAndRefetchedForUnknownKid(t *testing.T) {
+// TestKeysAreHeldPerProcessAndRefetchedForUnknownKid: one process verifies
+// every later read with the keys it already fetched (no key request); a kid
+// the held set lacks makes it fetch once more; a new process holds no keys and
+// fetches them again — nothing about keys is persisted to the cache file.
+func TestKeysAreHeldPerProcessAndRefetchedForUnknownKid(t *testing.T) {
 	ctx := context.Background()
 	const ep = "https://catalog-5d1e.civitai.com/api/v1/apps"
 	body := signedUpsert(t, URNAppCatalog, ep, signOpts{}) + liveEvent
@@ -511,49 +513,40 @@ func TestKeysAreCachedAndRefetchedForUnknownKid(t *testing.T) {
 	net.hosts["apps.civitai.com"] = keyHost(metaJSON("apps.civitai.com"), func() string { return jwksJSON(kid, priv) }, "public, max-age=600")
 	const jwksPath = "apps.civitai.com/.well-known/jwks.json"
 
-	t0 := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
-	cache := filepath.Join(t.TempDir(), "registry-cache.json")
-	fetchAt := func(at time.Time) entState {
-		r := netResolver(t, net, cache)
-		r.Now = func() time.Time { return at }
+	r := netResolver(t, net, "")
+	fetch := func(r *Resolver) entState {
 		snap, err := r.fetch(ctx, ServiceSchema)
 		if err != nil {
 			t.Fatal(err)
 		}
-		r.storeSnapshot(snap, at)
+		r.storeSnapshot(snap, r.now())
 		return snap[URNAppCatalog]
 	}
-	if e := fetchAt(t0); e.status != StatusVerified || net.count(jwksPath) != 1 {
+	if e := fetch(r); e.status != StatusVerified || net.count(jwksPath) != 1 {
 		t.Fatalf("first: %+v jwks=%d", e, net.count(jwksPath))
 	}
-	if e := fetchAt(t0.Add(9 * time.Minute)); e.status != StatusVerified || net.count(jwksPath) != 1 {
-		t.Errorf("inside max-age: %+v jwks=%d; want verified from the cached keys", e, net.count(jwksPath))
+	if e := fetch(r); e.status != StatusVerified || net.count(jwksPath) != 1 {
+		t.Errorf("same process: %+v jwks=%d; want verified with the held keys", e, net.count(jwksPath))
 	}
-	if e := fetchAt(t0.Add(10 * time.Minute)); e.status != StatusVerified || net.count(jwksPath) != 2 {
-		t.Errorf("at max-age: %+v jwks=%d; want a refetch", e, net.count(jwksPath))
-	}
-	// The signer rotates: a new kid, inside the cached set's max-age.
+	// The signer rotates: a new kid the held set does not have.
 	kid, priv = "rotated", otherPriv
 	body = signedUpsert(t, URNAppCatalog, ep, signOpts{kid: "rotated", priv: otherPriv}) + liveEvent
-	if e := fetchAt(t0.Add(11 * time.Minute)); e.status != StatusVerified || net.count(jwksPath) != 3 {
+	if e := fetch(r); e.status != StatusVerified || net.count(jwksPath) != 2 {
 		t.Errorf("unknown kid: %+v jwks=%d; want one refetch and verified", e, net.count(jwksPath))
 	}
-}
-
-func TestKeyTTL(t *testing.T) {
-	for cc, want := range map[string]time.Duration{
-		"":                      DefaultKeyTTL,
-		"public, max-age=300":   5 * time.Minute,
-		"max-age=0":             0,
-		"max-age=9999999":       MaxKeyTTL,
-		"no-store":              0,
-		"public, no-cache":      0,
-		"max-age=abc":           DefaultKeyTTL,
-		`max-age="120", public`: 2 * time.Minute,
-	} {
-		if got := keyTTL(cc); got != want {
-			t.Errorf("keyTTL(%q) = %s, want %s", cc, got, want)
-		}
+	// The next process: keys are not on disk, so it fetches them.
+	b, err := os.ReadFile(r.CachePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), `"keys"`) || strings.Contains(string(b), "OKP") {
+		t.Errorf("keys were persisted to the cache file: %s", b)
+	}
+	if !strings.Contains(string(b), `"seqs"`) {
+		t.Errorf("CONTROL: accepted seqs were not persisted: %s", b)
+	}
+	if e := fetch(netResolver(t, net, r.CachePath)); e.status != StatusVerified || net.count(jwksPath) != 3 {
+		t.Errorf("next process: %+v jwks=%d; want a key fetch", e, net.count(jwksPath))
 	}
 }
 
