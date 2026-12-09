@@ -91,7 +91,24 @@ type Provenance struct {
 	// moderator reviewing the submission. false on every submit that did not
 	// pass the flag (the key is then omitted).
 	AllowUnmergedPlatformUpdate bool
+	// Changelog is `--changelog` / `--changelog-file`: the author's optional
+	// "what's new" notes for this version. It travels as `changelog` and is
+	// omitted when empty, so a submit without notes sends exactly the body it
+	// sent before this field existed. It is not provenance; it rides this struct
+	// because everything here is what the body carries besides the bundle, and
+	// SubmitBodySize must count it. The CLI refuses notes over
+	// MaxChangelogLength before anything is sent (see internal/cmd).
+	Changelog string
 }
+
+// MaxChangelogLength is the server's cap on `changelog`, mirrored
+// (civitai/civitai#12005, POST /api/v1/blocks/submit-version):
+// `OFFSITE_CHANGELOG_MAX` in `src/shared/utils/app-release-notes.ts`, applied
+// as a zod `.max()` on the string. That counts a JavaScript string's length,
+// i.e. UTF-16 code units, so a character outside the Basic Multilingual Plane
+// (most emoji) counts as two. A value over it is a 400 that fails the whole
+// submit, which is why the CLI refuses it locally first.
+const MaxChangelogLength = 2000
 
 // sourceCommitRe is the server's own validator, mirrored (civitai/civitai#4061,
 // POST /api/v1/blocks/submit-version): `sourceCommit` must be 40 lowercase hex
@@ -862,6 +879,9 @@ type submitBody struct {
 	SDKFloorOverride []OutdatedSDK `json:"sdkFloorOverride,omitempty"`
 	// AllowUnmergedPlatformUpdate is omitted when false, for the same reason.
 	AllowUnmergedPlatformUpdate bool `json:"allowUnmergedPlatformUpdate,omitempty"`
+	// Changelog is omitted when empty, so a submit without notes sends exactly
+	// the body it sent before this field existed.
+	Changelog string `json:"changelog,omitempty"`
 }
 
 // submitBodyEnvelope is the literal JSON document json.Marshal produces for an
@@ -887,11 +907,11 @@ const submitBodyEnvelope = `{"bundleBase64":""}`
 func submitEnvelopeLen(prov Provenance) int {
 	commit, dirty := prov.sanitised()
 	override := capSDKFloorOverride(prov.OutdatedSDK)
-	if commit == "" && dirty == nil && prov.GitHubOIDCToken == "" && len(override) == 0 && !prov.AllowUnmergedPlatformUpdate {
+	if commit == "" && dirty == nil && prov.GitHubOIDCToken == "" && len(override) == 0 && !prov.AllowUnmergedPlatformUpdate && prov.Changelog == "" {
 		return len(submitBodyEnvelope)
 	}
 	env, err := json.Marshal(submitBody{SourceCommit: commit, SourceDirty: dirty, GitHubOIDCToken: prov.GitHubOIDCToken,
-		SDKFloorOverride: override, AllowUnmergedPlatformUpdate: prov.AllowUnmergedPlatformUpdate})
+		SDKFloorOverride: override, AllowUnmergedPlatformUpdate: prov.AllowUnmergedPlatformUpdate, Changelog: prov.Changelog})
 	if err != nil {
 		// Unreachable for these field types; degrade to the no-provenance
 		// envelope rather than reporting a nonsense size.
@@ -1134,6 +1154,7 @@ func (c *Client) SubmitVersion(ctx context.Context, zipBytes []byte, slug, versi
 		// cannot turn --allow-outdated-sdk into a 400 (capSDKFloorOverride).
 		SDKFloorOverride:            capSDKFloorOverride(prov.OutdatedSDK),
 		AllowUnmergedPlatformUpdate: prov.AllowUnmergedPlatformUpdate,
+		Changelog:                   prov.Changelog,
 	})
 	if err != nil {
 		// UNREACHABLE for these field types — submitEnvelopeLen says the same of

@@ -639,6 +639,8 @@ GATED_FLAGS = {
     "out": "value", "o": "value",
     "caption": "value",
     "changelog": "value",
+    # `app submit --changelog-file <path>`: a notes file, never an app.
+    "changelog-file": "value",
     "tagline": "value",
     "description": "value",
     "category": "value",

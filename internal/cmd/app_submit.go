@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/civitai/cli/internal/appapi"
@@ -298,6 +299,7 @@ func newAppSubmitCmd() *cobra.Command {
 	var allowIncompleteListing bool
 	var allowOutdatedSDK bool
 	var allowUnmergedPlatformUpdate bool
+	var changelogText, changelogFile string
 	var bc submitBuildCheckOpts
 
 	cmd := &cobra.Command{
@@ -474,6 +476,16 @@ Build check:
   the app and reports a failure. It runs again after a platform update is
   merged. Not run under --package-only.
 
+What's new:
+  --changelog "<text>" sends optional notes on what changed in this version
+  with the submit; --changelog-file <path> reads them from a file instead,
+  for multi-line notes. Pass at most one. Surrounding whitespace is trimmed,
+  and notes that end up empty are not sent. The limit is ` + strconv.Itoa(appapi.MaxChangelogLength) + ` characters
+  (counted as the server counts them: a character outside the Basic
+  Multilingual Plane, such as most emoji, counts as two); longer notes are
+  refused before anything is packaged. The notes are stored with the
+  submission; --package-only and a run with no token send nothing.
+
 Storage migration notes:
   An app that declares App Storage collections is checked by the SERVER
   against the previous approved version. An accepted submit prints the
@@ -492,6 +504,8 @@ Defaults to the current directory.`,
   civitai app submit --allow-incomplete-listing  # submit before the store listing is finished
   civitai app submit --allow-outdated-sdk        # submit on an SDK below the platform minimum
   civitai app submit --allow-unmerged-platform-update  # submit without a pending staff update
+  civitai app submit --changelog "Adds dark mode"   # say what's new in this version
+  civitai app submit --changelog-file NOTES.md      # multi-line notes from a file
   civitai app submit --build            # run the platform's full install + build locally first
   civitai app submit --skip-build-check # submit without the local build check (the server still builds it)
   civitai app submit -o my-block.zip ./my-block`,
@@ -502,6 +516,13 @@ Defaults to the current directory.`,
 				dir = args[0]
 			}
 			out := cmd.OutOrStdout()
+
+			// 0'. The "what's new" notes: read and bounded before anything
+			// else, so a bad flag value refuses before any work is done.
+			changelog, err := resolveSubmitChangelog(changelogText, changelogFile)
+			if err != nil {
+				return err
+			}
 
 			// 0. Classify the path the USER named. Same gate `app validate`
 			// uses — one rule, one place (resolveProjectDir, project_dir.go):
@@ -641,6 +662,7 @@ Defaults to the current directory.`,
 				if err != nil {
 					return err
 				}
+				prov.Changelog = changelog
 				// 2a'. GITHUB ACTIONS OIDC TOKEN, when the environment carries one
 				// (the civitai/app-submit-action Action sets it on a tag push). The
 				// server verifies it and records the run's repository, tag and
@@ -920,6 +942,9 @@ Defaults to the current directory.`,
 		"submit even when the lockfile installs @civitai/sdk or @civitai/blocks-react below the platform minimum (the override is shown to the moderator); does not apply to apps that declare storage, which need @civitai/sdk "+StorageSDKMinimum+" or later")
 	cmd.Flags().BoolVar(&allowUnmergedPlatformUpdate, "allow-unmerged-platform-update", false,
 		"submit without merging pending platform updates from Civitai staff (the bundle will not contain them; the override is recorded for the moderator)")
+	cmd.Flags().StringVar(&changelogText, "changelog", "", "what's new in this version, sent with the submit (at most "+strconv.Itoa(appapi.MaxChangelogLength)+" characters)")
+	cmd.Flags().StringVar(&changelogFile, "changelog-file", "", "read the what's-new notes from a file (for multi-line notes)")
+	cmd.MarkFlagsMutuallyExclusive("changelog", "changelog-file")
 	cmd.Flags().BoolVar(&bc.full, "build", false, "run the platform's full install and buildCommand locally (in a temp copy of the bundle) before submitting")
 	cmd.Flags().BoolVar(&bc.skip, "skip-build-check", false, "submit without the local build check (the server still verifies the build)")
 	cmd.MarkFlagsMutuallyExclusive("build", "skip-build-check")
@@ -983,6 +1008,7 @@ func afterPlatformUpdateMerge(ctx context.Context, cmd *cobra.Command, client *a
 	fresh.GitHubOIDCToken = prov.GitHubOIDCToken
 	fresh.OutdatedSDK = outdated
 	fresh.AllowUnmergedPlatformUpdate = prov.AllowUnmergedPlatformUpdate
+	fresh.Changelog = prov.Changelog
 	return m2, fresh, nil
 }
 
