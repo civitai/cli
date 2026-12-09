@@ -570,6 +570,10 @@ func storageDeclarationChecks(generic any) []Finding {
 		if vis, _ := c.decl["visibility"].(string); vis != "shared" {
 			continue // tallies are shared-only; the server stops at an invalid visibility
 		}
+		if authorKeyedWithoutShowAuthor(c.decl) {
+			out = append(out, newFinding(childField(at, "keyedBy"), at+
+				`.keyedBy "author" needs showAuthor: true — every key names its author's namespace`))
+		}
 		marks := map[string]bool{}
 		for _, mk := range tallyNames(c.decl["marks"], appStorageMaxMarks) {
 			marks[mk] = true
@@ -582,6 +586,29 @@ func storageDeclarationChecks(generic any) []Finding {
 		}
 	}
 	return out
+}
+
+// authorKeyedWithoutShowAuthor mirrors the server's parseCollection refusing a
+// shared `keyedBy: "author"` collection without `showAuthor: true`. It fires only
+// where the server reaches that rule: write absent or "own", kind not "log", and
+// no counters or marks (each of those draws its own keyedBy refusal first).
+func authorKeyedWithoutShowAuthor(decl map[string]any) bool {
+	if k, _ := decl["keyedBy"].(string); k != "author" {
+		return false
+	}
+	if w, ok := decl["write"]; ok && w != "own" {
+		return false
+	}
+	if kind, _ := decl["kind"].(string); kind == "log" {
+		return false
+	}
+	_, counters := decl["counters"]
+	_, marks := decl["marks"]
+	if counters || marks {
+		return false
+	}
+	show, _ := decl["showAuthor"].(bool)
+	return !show
 }
 
 // storageImportChecks reports the two refusals of `storage.imports` that the
