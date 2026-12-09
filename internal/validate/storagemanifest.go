@@ -566,6 +566,7 @@ func storageDeclarationChecks(generic any) []Finding {
 	}
 	for _, c := range cols {
 		at := childField("storage.collections", c.name)
+		out = append(out, stampOriginMigrationChecks(at, c.decl)...)
 		if vis, _ := c.decl["visibility"].(string); vis != "shared" {
 			continue // tallies are shared-only; the server stops at an invalid visibility
 		}
@@ -887,4 +888,64 @@ func hasFindingUnder(fs []Finding, root string) bool {
 func isIntegerIn(v any, min, max float64) bool {
 	n, ok := toNumber(v)
 	return ok && n == math.Trunc(n) && n >= min && n <= max
+}
+
+// stampOriginMigrationChecks mirrors the server's refusal of a migration op that
+// touches a collection's `stampOrigin` field (civitai/civitai#12065,
+// parseCollection in block-storage.constants.ts): a migration keeps each
+// document's stamp as stored, so an op on that field, above it or below it would
+// do nothing or copy the stamp. Messages are the server's text.
+//
+// The server checks only a `migrations` list that parsed. Here a list the schema
+// refuses may draw this error beside the schema's, but never on its own.
+// The other stampOrigin rules (fixed once a version declaring the collection is
+// approved; no late declaration on a collection that holds documents) need the
+// approved manifest or the stored documents, so they stay civitai.com's at submit.
+func stampOriginMigrationChecks(at string, decl map[string]any) []Finding {
+	field, ok := decl["stampOrigin"].(string)
+	if !ok {
+		return nil
+	}
+	ops, ok := decl["migrations"].([]any)
+	if !ok {
+		return nil
+	}
+	stampPath := "/" + strings.NewReplacer("~", "~0", "/", "~1").Replace(field)
+	var out []Finding
+	for i, o := range ops {
+		op, ok := o.(map[string]any)
+		if !ok || op["op"] == "acknowledge" {
+			continue
+		}
+		keys := []string{"path"}
+		if op["op"] == "rename" {
+			keys = []string{"from", "to"}
+		}
+		for _, k := range keys {
+			p, ok := op[k].(string)
+			if ok && (jsonPointerCovers(p, stampPath) || jsonPointerCovers(stampPath, p)) {
+				where := fmt.Sprintf("%s.migrations[%d]", at, i)
+				out = append(out, newFinding(where, fmt.Sprintf(
+					"%s touches %s, the stampOrigin field — the host sets it on every write and a migration keeps it as stored",
+					where, stampPath)))
+				break
+			}
+		}
+	}
+	return out
+}
+
+// jsonPointerCovers reports whether pointer a equals b or is an ancestor of it,
+// segment by segment (block-storage.constants.ts jsonPointerCovers).
+func jsonPointerCovers(a, b string) bool {
+	as, bs := strings.Split(a, "/")[1:], strings.Split(b, "/")[1:]
+	if len(as) > len(bs) {
+		return false
+	}
+	for i := range as {
+		if as[i] != bs[i] {
+			return false
+		}
+	}
+	return true
 }
