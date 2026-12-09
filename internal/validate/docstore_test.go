@@ -516,6 +516,40 @@ func TestStorageCounterAndMarkMayNotShareAName(t *testing.T) {
 	}
 }
 
+// TestStorageAuthorKeyedNeedsShowAuthor — the server refuses a shared
+// `keyedBy: "author"` collection without `showAuthor: true` (every stored key
+// names its author's namespace). The schema admits it; this mirror refuses it.
+func TestStorageAuthorKeyedNeedsShowAuthor(t *testing.T) {
+	const name = "clips"
+	want := `storage.collections.clips.keyedBy "author" needs showAuthor: true — every key names its author's namespace`
+	for _, tc := range []struct{ label, decl string }{
+		{"showAuthor absent", `{"visibility":"shared","write":"own","keyedBy":"author"}`},
+		{"showAuthor false", `{"visibility":"shared","write":"own","keyedBy":"author","showAuthor":false}`},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			fs := manifestOnlyFindings(t, docManifest(oneCollection(name, tc.decl), "apps:storage", "apps:storage:publish"))
+			found := false
+			for _, f := range fs {
+				if f.Message == want && f.Field == "storage.collections.clips.keyedBy" {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("want [storage.collections.clips.keyedBy] %s\n got:%s", want, describe(fs))
+			}
+		})
+	}
+	t.Run("accept twin: showAuthor true", func(t *testing.T) {
+		fs := manifestOnlyFindings(t, docManifest(oneCollection(name,
+			`{"visibility":"shared","write":"own","keyedBy":"author","showAuthor":true}`), "apps:storage", "apps:storage:publish"))
+		for _, f := range fs {
+			if strings.Contains(f.Message, "needs showAuthor") {
+				t.Errorf("refused a collection that shows its author: %s", f.Message)
+			}
+		}
+	})
+}
+
 // TestStorageCounterMarkCollisionSkipsListsTheServerRejects — the server's
 // parseTallyNames discards a WHOLE counters/marks list as soon as one entry is
 // unusable (not a string, not snake_case, the built-in `report`, a duplicate,
