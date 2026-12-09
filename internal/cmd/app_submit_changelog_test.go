@@ -11,8 +11,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-
-	"github.com/civitai/cli/internal/appapi"
 )
 
 // changelogSubmitEnv is a submit target that records every submit-version
@@ -285,13 +283,5 @@ func TestSubmitChangelogSurvivesAPlatformUpdateMerge(t *testing.T) {
 	got, ok := changelogOf(t, e.fake.submitBody)
 	if !ok || got != "Adds dark mode" {
 		t.Fatalf("after a platform-update merge, changelog = %q (present %v), want %q", got, ok, "Adds dark mode")
-	}
-}
-
-// The limit this file asserts is the literal 2000 from the server contract,
-// not the constant it is checking.
-func TestMaxChangelogLengthIsTheServerContract(t *testing.T) {
-	if appapi.MaxChangelogLength != 2000 {
-		t.Fatalf("MaxChangelogLength = %d, the server's contract is 2000", appapi.MaxChangelogLength)
 	}
 }

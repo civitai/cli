@@ -483,7 +483,8 @@ What's new:
   and notes that end up empty are not sent. The limit is ` + strconv.Itoa(appapi.MaxChangelogLength) + ` characters
   (counted as the server counts them: a character outside the Basic
   Multilingual Plane, such as most emoji, counts as two); longer notes are
-  refused before anything is packaged. Sent only on a submit that uploads.
+  refused before anything is packaged. The notes are stored with the
+  submission; --package-only and a run with no token send nothing.
 
 Storage migration notes:
   An app that declares App Storage collections is checked by the SERVER

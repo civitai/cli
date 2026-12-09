@@ -881,8 +881,9 @@ bundle was made of.
 
 To say what changed in this version, pass `--changelog "<text>"`, or
 `--changelog-file <path>` for multi-line notes (one or the other, not both).
-The notes are optional and are sent with the submit as `changelog`; without
-them the submit body carries no `changelog` key at all. Surrounding whitespace
+The notes are optional; they are sent with the submit as `changelog` and
+stored with the submission. Without them the submit body carries no
+`changelog` key at all. Surrounding whitespace
 is trimmed, and notes that are empty after that are not sent. The limit is
 **2000 characters**, counted the way the server counts them (a character
 outside the Basic Multilingual Plane, such as most emoji, counts as two);

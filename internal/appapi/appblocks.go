@@ -101,9 +101,13 @@ type Provenance struct {
 	Changelog string
 }
 
-// MaxChangelogLength is the server's cap on `changelog`, in the unit the server
-// counts: a JavaScript string's length, i.e. UTF-16 code units. A character
-// outside the Basic Multilingual Plane (most emoji) counts as two.
+// MaxChangelogLength is the server's cap on `changelog`, mirrored
+// (civitai/civitai#12005, POST /api/v1/blocks/submit-version):
+// `OFFSITE_CHANGELOG_MAX` in `src/shared/utils/app-release-notes.ts`, applied
+// as a zod `.max()` on the string. That counts a JavaScript string's length,
+// i.e. UTF-16 code units, so a character outside the Basic Multilingual Plane
+// (most emoji) counts as two. A value over it is a 400 that fails the whole
+// submit, which is why the CLI refuses it locally first.
 const MaxChangelogLength = 2000
 
 // sourceCommitRe is the server's own validator, mirrored (civitai/civitai#4061,
