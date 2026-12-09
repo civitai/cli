@@ -205,6 +205,9 @@ func findingFieldLedger() []fieldExpectation {
 		{"touches /origin, the stampOrigin field", "storage.collections.cov_stamp.migrations[0]",
 			"the refused thing is one op, and the remedy is to drop or retarget that op; the stamp " +
 				"field itself is fixed once approved, so it is not the key to edit"},
+		{`cov_author.keyedBy "author" needs showAuthor`, "storage.collections.cov_author.keyedBy",
+			"the refused value is keyedBy \"author\"; the remedy, showAuthor true or another keyedBy, " +
+				"is an edit to this collection, and keyedBy is the key that makes it necessary"},
 		{".readHook is in a limited rollout", "storage.collections.cov_read_hook.readHook",
 			"the remedy is to delete this key from the collection, as the server's message says"},
 		{"cov_hook_out.hook.file \"dist/guard.js\" is inside the build output (outputDir)", "storage.collections.cov_hook_out.hook.file",

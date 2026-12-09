@@ -1244,6 +1244,7 @@ func fieldCoverageCorpus() []fieldFixture {
 			    "cov_read_out": {"visibility": "private", "readHook": {"file": "dist/view.js", "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
 			    "cov_erase": {"visibility": "private", "migrations": [{"op": "erase", "path": "/secret"}]},
 			    "cov_stamp": {"visibility": "private", "stampOrigin": "origin", "migrations": [{"op": "remove", "path": "/origin"}]},
+			    "cov_author": {"visibility": "shared", "write": "own", "keyedBy": "author"},
 			    "cov_dup": {"visibility": "shared", "write": "none", "counters": ["n"], "marks": ["n"]}
 			  }}
 			}`},
