@@ -157,6 +157,13 @@ var patternRules = map[string]patternRule{
 		rule:    "must be a field path of 1 to 4 segments, each \"/\" then a letter or _ followed by up to 63 letters, digits or _ — no array indexes, \"~\" escapes or hyphens",
 		example: "/workflow/modelVersionId",
 	},
+	// storage.collections.<name>.stampOrigin — one top-level document field
+	// name, not a pointer: the same segment rule as ownedModelVersions, with no
+	// leading "/".
+	`^[A-Za-z_][A-Za-z0-9_]{0,63}$`: {
+		rule:    "must be a top-level field name: a letter or _ followed by up to 63 letters, digits or _ — no \"/\", hyphens or leading digit",
+		example: "origin",
+	},
 	// storage.collections.<name>.migrations[] `path` / `from` / `to` — a real RFC
 	// 6901 JSON Pointer into a stored document's `data`, unlike the narrower
 	// ownedModelVersions path above: any characters are legal in a segment once

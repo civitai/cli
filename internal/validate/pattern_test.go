@@ -153,6 +153,16 @@ func patternFixtures() []patternFixture {
 			got:   "/model-version",
 		},
 		{
+			// A LEADING "/": the likeliest slip, writing a pointer where the
+			// key wants a bare field name.
+			name:    "storage.stampOrigin",
+			pattern: `^[A-Za-z_][A-Za-z0-9_]{0,63}$`,
+			manifest: `{"blockId":"ok-app","storage":{"collections":{"c":{"visibility":"private",` +
+				`"stampOrigin":"/origin"}}},` + base + `}`,
+			field: "storage.collections.c.stampOrigin",
+			got:   "/origin",
+		},
+		{
 			// A MISSING LEADING "/": the likeliest slip, writing the field name
 			// rather than a pointer to it. `rename` is the only op with a
 			// `from`, so no other oneOf branch reports this field.
@@ -375,6 +385,8 @@ func TestPatternGlossesAreTheRightWayRound(t *testing.T) {
 		// distinguishing claim is the bounded segment count.
 		{`^(/[A-Za-z_][A-Za-z0-9_]{0,63}){1,4}$`, "field path of 1 to 4 segments", "/workflow/modelVersionId",
 			"a bounded, index-free path into a stored document"},
+		{`^[A-Za-z_][A-Za-z0-9_]{0,63}$`, "a top-level field name", "origin",
+			"one field name, where the ownedModelVersions row is a pointer"},
 		// The two pointer rows differ only in the lower bound on segments, so
 		// the fragments quote exactly that: "1 to 15" against "up to 15".
 		{`^(/([^/~]|~[01])+){1,15}$`, "JSON Pointer of 1 to 15", "/title",

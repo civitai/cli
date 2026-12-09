@@ -202,6 +202,9 @@ func findingFieldLedger() []fieldExpectation {
 		{`.migrations declares "erase"`, "storage.collections.cov_erase.migrations",
 			"the rollout gates the collection's erase ops as a set (the server lists every path in one " +
 				"refusal); the remedy, \"remove\" instead, is an edit inside `migrations`"},
+		{"touches /origin, the stampOrigin field", "storage.collections.cov_stamp.migrations[0]",
+			"the refused thing is one op, and the remedy is to drop or retarget that op; the stamp " +
+				"field itself is fixed once approved, so it is not the key to edit"},
 		{".readHook is in a limited rollout", "storage.collections.cov_read_hook.readHook",
 			"the remedy is to delete this key from the collection, as the server's message says"},
 		{"cov_hook_out.hook.file \"dist/guard.js\" is inside the build output (outputDir)", "storage.collections.cov_hook_out.hook.file",
