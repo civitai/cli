@@ -62,7 +62,7 @@ func TestRenderPageElements(t *testing.T) {
 	// `^X.Y.0` form bump-pins writes.
 	mustContain(t, pkg, `"@civitai/app-sdk": "^0.101.0"`)
 	mustContain(t, pkg, `"@civitai/components": "^0.13.0"`)
-	mustContain(t, pkg, `"@civitai/sdk": "^0.39.0"`)
+	mustContain(t, pkg, `"@civitai/sdk": "^0.40.0"`)
 	mustContain(t, pkg, `"@civitai/theme": "^0.5.0"`)
 
 	var doc struct {
