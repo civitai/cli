@@ -1005,11 +1005,12 @@ the CLI cannot re-derive it and it can go stale; `--allow-oversize` submits
 anyway. See AGENTS.md item 31 and
 [What goes in the bundle](https://developer.civitai.com/apps/guide/packaging#how-big-can-a-bundle-be).
 
-⚠️ **A resubmit's store-listing media — icon, cover, screenshots — carry
-forward once the app is APPROVED — withdrawing the submission deletes the
-listing and everything on it, and a rejection can too.** `civitai app withdraw`
-on a **first-version** submission is therefore destructive, which is why it
-asks first and needs `--yes` in a script.
+ℹ️ **A resubmit's store-listing media — icon, cover, screenshots — carry
+forward on approval and stay on the draft for your next submit if it is
+withdrawn or rejected (with nothing in review, someone else can claim its name
+after 14 days without activity).** `civitai app withdraw` still asks first and
+needs `--yes` in a script: it takes the submission out of review, and only a
+new submit puts it back.
 
 🔁 **To update a version that is still waiting for review, submit again — do not
 withdraw it.** A new `civitai app submit` replaces your own version in review:

@@ -1233,11 +1233,12 @@ func printActionsRunSourceRecorded(out io.Writer, recorded *bool) {
 // This submit MINTED the store listing as a draft, so the media is settable NOW —
 // no need to wait for approval.
 //
-// 🔴 THE "CARRIES FORWARD" LINE CARRIES ITS CAVEAT (#350). This was one of the
-// three surfaces that promised the media survives, unqualified, and it is the
-// worst of them: it is printed at the exact moment the author decides to spend
-// an afternoon on artwork, and it was reprinted verbatim over an emptied listing
-// after a withdraw→resubmit. See withdrawListingCaveat.
+// 🔴 THE "CARRIES FORWARD" LINE CARRIES ITS CAVEAT (#350). This is one of the
+// three surfaces that say what happens to the media, and the one printed at the
+// exact moment the author decides to spend an afternoon on artwork. It once
+// promised the media survives, unqualified, while a withdraw deleted it; the
+// platform now keeps it across withdraw and reject (civitai/civitai#12500).
+// See withdrawListingCaveat.
 func printListingFloorHeadsUp(out io.Writer) {
 	fmt.Fprintln(out, "\nStore listing: your listing needs an icon AND a cover before it can publish.")
 	// Wrapped at 78 so the caveat does not arrive as one 130-column line that a

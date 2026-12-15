@@ -536,9 +536,10 @@ def install_credential(container: str, user: str, path: str, expect: bytes) -> s
 # observe its own listing, which changes what the harness measures, for a side
 # effect that costs nothing irreversible.
 APP_MUTATING = ("init", "create", "submit", "listing")
-# Refused outright unless --allow-withdraw. `app withdraw` permanently destroys
-# a listing's captioned screenshots (measured, claudedocs/handoff-dogfood-3.md),
-# it takes a publication-request id rather than a slug so no prefix check can
+# Refused outright unless --allow-withdraw. `app withdraw` pulls a real
+# submission out of the review queue (it used to also delete a first version's
+# listing, claudedocs/handoff-dogfood-3.md; the platform keeps it since
+# civitai/civitai#12500), it takes a publication-request id rather than a slug so no prefix check can
 # see what it targets, and the account running a credentialed trial owns real
 # published listings. There is no accident-shaped reason a trial needs it.
 APP_DESTRUCTIVE = ("withdraw",)
@@ -1242,7 +1243,7 @@ class Caps:
             sub = argv[1]
             if sub in APP_DESTRUCTIVE and not self.allow_withdraw:
                 return ("refused by the run harness: `civitai app %s` is disabled for this "
-                        "trial. It permanently destroys a listing's captioned screenshots and "
+                        "trial. It pulls a real submission out of the review queue and "
                         "names a publication-request id rather than an app, so the harness "
                         "cannot tell which listing it would hit." % sub)
             if sub not in APP_MUTATING:
@@ -1454,7 +1455,7 @@ def main() -> int:
                          "construction and is never charged.")
     ap.add_argument("--allow-withdraw", action="store_true",
                     help="permit `civitai app withdraw`, which is refused by "
-                         "default: it destroys a listing's captioned screenshots "
+                         "default: it pulls a real submission out of the review queue "
                          "and names a publication-request id no prefix check can "
                          "resolve to an app.")
     ap.add_argument("--allow-listing-text", action="store_true",
