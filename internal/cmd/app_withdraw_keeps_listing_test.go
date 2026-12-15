@@ -9,8 +9,8 @@ import (
 // Coverage for the withdraw copy after civitai/civitai#12500: the platform now
 // KEEPS a first version's pre-approval draft listing on withdraw (and on
 // reject) — name, links, icon, cover and screenshots — and a new submit of the
-// same app reuses it. A draft with nothing in review expires after 14 days
-// without activity.
+// same app reuses it. With nothing in review, another user can claim the
+// draft's name after 14 days without activity.
 //
 // Every string here is a LITERAL, whole, so the file compiles against the
 // pre-change code and can be watched to fail there: before this change the CLI
@@ -37,7 +37,7 @@ func TestAppWithdrawSuccessLineSaysTheListingIsKept(t *testing.T) {
 		t.Fatalf("--yes issued %d request(s), want exactly 1", n)
 	}
 	const wantErr = "The store listing and its media are kept — a new submit of this app picks them up. " +
-		"A draft with nothing in review expires after 14 days without activity.\n"
+		"With nothing in review, someone else can claim its name after 14 days without activity.\n"
 	if errb != wantErr {
 		t.Errorf("post-withdraw note:\n  got  %q\n  want %q", errb, wantErr)
 	}
@@ -56,7 +56,7 @@ func TestAppWithdrawRefusalSaysTheListingIsKept(t *testing.T) {
 	}
 	const want = "refusing to withdraw without --yes in a non-interactive shell — it takes pubreq_01H out of review. " +
 		"The store listing and its media are kept — a new submit of this app picks them up. " +
-		"A draft with nothing in review expires after 14 days without activity. " +
+		"With nothing in review, someone else can claim its name after 14 days without activity. " +
 		"Pass --yes to confirm, or raise the version and run `civitai app submit` to update it instead"
 	if err.Error() != want {
 		t.Errorf("refusal:\n  got  %q\n  want %q", err.Error(), want)
@@ -76,7 +76,7 @@ func TestConfirmWithdrawPromptSaysTheListingIsKept(t *testing.T) {
 	const want = "About to withdraw pubreq_01H.\n" +
 		"It leaves review; to UPDATE it instead, raise the version and run `civitai app submit` again.\n" +
 		"The store listing and its media are kept — a new submit of this app picks them up. " +
-		"A draft with nothing in review expires after 14 days without activity.\n" +
+		"With nothing in review, someone else can claim its name after 14 days without activity.\n" +
 		"Withdraw it? [y/N]: "
 	if out.String() != want {
 		t.Errorf("prompt:\n  got  %q\n  want %q", out.String(), want)
@@ -94,9 +94,9 @@ func TestWithdrawHelpSaysTheListingIsKept(t *testing.T) {
 	got := norm(out)
 	for _, want := range []string{
 		"WHAT HAPPENS TO THE STORE LISTING — The store listing and its media are kept — a new submit of this app " +
-			"picks them up. A draft with nothing in review expires after 14 days without activity.",
+			"picks them up. With nothing in review, someone else can claim its name after 14 days without activity.",
 		"For a first version that listing is a draft: its name, links, icon, cover and screenshots stay on it, " +
-			"and a submit of the same app reuses it. An account can hold at most 5 drafts with nothing in review.",
+			"and a submit of the same app reuses it. An app that is already approved keeps its live listing;",
 		"Withdrawing is idempotent: withdrawing an already-withdrawn request still succeeds.",
 		"CONFIRMATION: a withdraw takes the submission out of review and only a new submit puts the app back, " +
 			"so an interactive run asks first. Pass --yes/-y to skip the prompt in a script; a non-interactive " +
@@ -107,7 +107,7 @@ func TestWithdrawHelpSaysTheListingIsKept(t *testing.T) {
 		}
 	}
 	for _, gone := range []string{"DELETES", "deleting a listing", "EMPTY listing", "does not come back",
-		"copy the captions", "NOT A FREE REPAIR", "WITH RESPECT TO THE SUBMISSION ONLY"} {
+		"copy the captions", "NOT A FREE REPAIR", "WITH RESPECT TO THE SUBMISSION ONLY", "expires", "at most 5"} {
 		if strings.Contains(out, gone) {
 			t.Errorf("`app withdraw --help` still carries the retracted claim %q", gone)
 		}
@@ -118,7 +118,7 @@ func TestWithdrawHelpSaysTheListingIsKept(t *testing.T) {
 func TestListingCaveatSaysWithdrawAndRejectKeepTheMedia(t *testing.T) {
 	norm := func(s string) string { return strings.Join(strings.Fields(s), " ") }
 	const caveat = "carry forward on approval and stay on the draft for your next submit if it is withdrawn or " +
-		"rejected (a draft with nothing in review expires after 14 days without activity)"
+		"rejected (with nothing in review, someone else can claim its name after 14 days without activity)"
 
 	var submitHeadsUp bytes.Buffer
 	printListingFloorHeadsUp(&submitHeadsUp)
@@ -139,7 +139,8 @@ func TestListingCaveatSaysWithdrawAndRejectKeepTheMedia(t *testing.T) {
 		if !strings.Contains(norm(s.body), s.sentence) {
 			t.Errorf("%s does not render the caveat as the sentence:\n  %s", s.name, s.sentence)
 		}
-		for _, gone := range []string{"deletes the listing", "Do not hand-caption", "is therefore destructive"} {
+		for _, gone := range []string{"deletes the listing", "Do not hand-caption", "is therefore destructive",
+			"expires after 14 days"} {
 			if strings.Contains(norm(s.body), gone) {
 				t.Errorf("%s still carries the retracted claim %q", s.name, gone)
 			}

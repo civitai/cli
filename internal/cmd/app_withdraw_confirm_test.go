@@ -90,9 +90,9 @@ func TestConfirmWithdraw_YesBypassesPrompt(t *testing.T) {
 	}
 }
 
-// A non-interactive shell without --yes REFUSES. The message has to carry the
-// thing the user did not know, so it is asserted against the constant the help
-// and the prompt share rather than a hand-typed paraphrase.
+// A non-interactive shell without --yes REFUSES, names its target and prints no
+// prompt. The refusal's full text is pinned whole in
+// app_withdraw_keeps_listing_test.go (TestAppWithdrawRefusalSaysTheListingIsKept).
 func TestConfirmWithdraw_NonTTYRefuses(t *testing.T) {
 	withStdinTTY(t, false)
 	c, out := newConfirmCmd("")
@@ -102,9 +102,6 @@ func TestConfirmWithdraw_NonTTYRefuses(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "refusing to withdraw without --yes") {
 		t.Errorf("refusal should be recognisable: %v", err)
-	}
-	if !strings.Contains(err.Error(), withdrawKeepsListing) {
-		t.Errorf("refusal must say what happens to the listing (the shared constant), got: %v", err)
 	}
 	if !strings.Contains(err.Error(), "pubreq_01H") {
 		t.Errorf("refusal should name the target: %v", err)
@@ -319,28 +316,6 @@ func TestAppWithdrawUnknownIDStill404s(t *testing.T) {
 	}
 }
 
-// The line printed AFTER a successful withdraw states what happened to the
-// listing, because a --yes run never saw the prompt. Issue #350's reporter's
-// only signal was a bare "Withdrew …" and rc=0.
-func TestAppWithdrawSuccessNotesTheListing(t *testing.T) {
-	withStdinTTY(t, false)
-	srv, _ := countingWithdrawServer(t, http.StatusOK)
-	withdrawEnv(t, srv.URL)
-
-	out, errb, err := run(t, "app", "withdraw", "pubreq_01H", "--yes")
-	if err != nil {
-		t.Fatalf("app withdraw --yes: %v", err)
-	}
-	if !strings.Contains(errb, withdrawKeepsListing) {
-		t.Errorf("the post-withdraw note must state withdrawKeepsListing, got %q", errb)
-	}
-	// The note is advisory: it belongs on stderr so `civitai app withdraw … >out`
-	// keeps the same stdout it always had.
-	if strings.Contains(out, "store listing") {
-		t.Errorf("the advisory note must not be on stdout: %q", out)
-	}
-}
-
 // --- the docs half of #350 ---
 
 // TestWithdrawHelpRetractsTheFreeRepairFraming pins the help-text corrections
@@ -358,7 +333,7 @@ func TestWithdrawHelpRetractsTheFreeRepairFraming(t *testing.T) {
 	for _, want := range []string{
 		// A rejection is a third way out of review, and the help says what it
 		// does to the listing.
-		"A moderator\nrejecting a submission keeps the draft for your resubmit too.",
+		"A moderator rejecting a submission keeps the draft for your\nresubmit too.",
 		// The gate itself has to be discoverable from --help, or a script author
 		// meets it for the first time as a CI failure.
 		"CONFIRMATION:",

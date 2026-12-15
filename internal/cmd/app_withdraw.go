@@ -22,18 +22,20 @@ import (
 // `withdrawRequest` no longer deletes the pre-approval draft listing that
 // `app submit` minted for a FIRST version. It keeps the draft (owner unchanged,
 // name, links, icon, cover, screenshots and captions all on it) and only
-// touches its `updatedAt`, which restarts the draft's expiry clock. A later
-// submit of the same slug by the same owner REUSES that draft. The draft is
-// bounded server-side: one with no pending or approved request and no activity
-// for 14 days can be reclaimed by another user who needs the slug, and an
-// account holds at most 5 such drafts. A withdraw of a later version leaves the
+// touches its `updatedAt`, which restarts the draft's 14-day activity clock. A
+// later submit of the same slug by the same owner REUSES that draft. The server
+// never deletes an idle draft on its own: one with no pending or approved
+// request and no activity for 14 days can be taken over when ANOTHER user claims
+// that name (draft-listing-reservation.ts). The 5-draft limit there applies only
+// when App Assistant creates a draft, never to `app submit`, so this CLI does
+// not mention it. A withdraw of a later version leaves the
 // app's live listing untouched — except a moderator-required re-review, whose
 // withdraw takes the listing down until a moderator relists it.
 //
 // Before #12500 the same call deleted the draft and everything on it; this CLI
 // said so (#350). Do not reintroduce that claim without re-checking the server.
 const withdrawKeepsListing = "The store listing and its media are kept — a new submit of this app picks them up. " +
-	"A draft with nothing in review expires after 14 days without activity"
+	"With nothing in review, someone else can claim its name after 14 days without activity"
 
 // withdrawListingCaveat is the qualification that accompanies every place this
 // CLI tells an author their listing media "carries forward".
@@ -46,14 +48,20 @@ const withdrawKeepsListing = "The store listing and its media are kept — a new
 //
 // WHAT IT CLAIMS. Approval carries the media onto the live listing; a withdraw
 // or a moderator's reject keeps the draft (civitai/civitai#12500), so a new
-// submit of the same app picks it up; a draft with nothing in review expires
-// after 14 days without activity. A moderator can still remove a listing as a
+// submit of the same app picks it up; with nothing in review, another user can
+// claim its name after 14 days without activity. A moderator can still remove a listing as a
 // deliberate action, which this sentence does not promise against.
+//
+// ON-SITE ONLY: an off-site reject still deletes its draft. Both surfaces that
+// print it (`app submit`'s heads-up and `app listing --help`, right after
+// "`civitai app submit` mints your listing as a DRAFT") are about the draft
+// `app submit` mints, which is always on-site; do not reuse it on an off-site
+// surface.
 //
 // It is interpolated mid-sentence after "they " and after "It will", so it must
 // open with a verb that reads after both.
 const withdrawListingCaveat = "carry forward on approval and stay on the draft for your next submit if it is withdrawn or rejected " +
-	"(a draft with nothing in review expires after 14 days without activity)"
+	"(with nothing in review, someone else can claim its name after 14 days without activity)"
 
 func newAppWithdrawCmd() *cobra.Command {
 	var idFlag string
@@ -70,11 +78,11 @@ WHAT HAPPENS TO THE STORE LISTING —
 ` + strings.Join(wrapRunes(withdrawKeepsListing+".", 78), "\n") + `
 
 For a first version that listing is a draft: its name, links, icon, cover and
-screenshots stay on it, and a submit of the same app reuses it. An account can
-hold at most 5 drafts with nothing in review. An app that is already approved
-keeps its live listing; the one exception is a re-review a moderator required,
-whose withdraw takes the listing down until a moderator relists it. A moderator
-rejecting a submission keeps the draft for your resubmit too.
+screenshots stay on it, and a submit of the same app reuses it. An app that is
+already approved keeps its live listing; the one exception is a re-review a
+moderator required, whose withdraw takes the listing down until a moderator
+relists it. A moderator rejecting a submission keeps the draft for your
+resubmit too.
 
 Calls the token-authenticated, self-scoped withdraw route
 (POST /api/v1/blocks/withdraw) with your stored credential — you can only ever
