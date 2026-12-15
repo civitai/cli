@@ -287,7 +287,7 @@ cell is what made it visible**: the fixtures return 2 or 3, and the arm returned
 |---|---|
 | `--max-submissions 1` | already implemented and already threaded through `driver.sh` as `DOGFOOD_MAX_SUBMISSIONS`. **No change needed.** |
 | `--app-prefix` | required by `driver.sh` for any credentialed matrix, and it is what keeps the trial off the account's existing apps. |
-| `--allow-withdraw` | **not touched, not threaded, still refused by default.** A submitted app is meant to stay in the queue; withdrawing permanently destroys a listing's captioned screenshots. |
+| `--allow-withdraw` | **not touched, not threaded, still refused by default.** A submitted app is meant to stay in the queue; withdrawing pulls it out of review. |
 | `--allow-listing-text` | untouched, still refused by default. |
 | `driver.sh` / `runner.py` | **no changes.** Both already pass everything a ship-flavoured run needs, and `--yes`/`-y` are already ledgered `bool` in `GATED_FLAGS` so the recovered submit is not false-refused. |
 

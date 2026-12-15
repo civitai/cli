@@ -118,7 +118,6 @@ The app is resolved from block.manifest.json in the current directory (or pass
 --slug). ` + "`civitai app submit`" + ` mints your listing as a DRAFT, so its media is
 settable while pending review. It will
 ` + strings.Join(wrapRunes(withdrawListingCaveat+".", 78), "\n") + `
-Do not hand-caption a set you may withdraw.
 
 Source files are checked locally BEFORE any upload — ` + listingImageFormats + `, at most
 ` + humanBytes(maxIconBytes) + ` for an icon, ` + humanBytes(maxCoverBytes) + ` for a cover, ` + humanBytes(maxScreenshotBytes) + ` for a screenshot;
