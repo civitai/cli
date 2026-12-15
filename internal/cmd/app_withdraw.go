@@ -34,8 +34,20 @@ import (
 //
 // Before #12500 the same call deleted the draft and everything on it; this CLI
 // said so (#350). Do not reintroduce that claim without re-checking the server.
-const withdrawKeepsListing = "The store listing and its media are kept — a new submit of this app picks them up. " +
-	"With nothing in review, someone else can claim its name after 14 days without activity"
+//
+// SCOPED, because the CLI cannot tell which case a publish-request id is: it
+// has only the id, and finding out would cost new reads on a path that must
+// work when something is already wrong. So the sentence names the first-version
+// case and the approved-app case, with the re-review exception, and the runtime
+// surfaces point at --help (withdrawListingNote) for the detail.
+const withdrawKeepsListing = "For a first version, the draft store listing and its media are kept — a new submit picks them up; " +
+	"with nothing in review, someone else can claim its name after 14 days without activity. " +
+	"An approved app keeps its live listing, unless this was a moderator-required re-review"
+
+// withdrawListingNote is withdrawKeepsListing as printed at the point of use
+// (after the withdraw, in the prompt, in the refusal), where --help is the
+// place the re-review exception is explained.
+const withdrawListingNote = withdrawKeepsListing + " (see --help)."
 
 // withdrawListingCaveat is the qualification that accompanies every place this
 // CLI tells an author their listing media "carries forward".
@@ -97,8 +109,9 @@ idempotent: withdrawing an already-withdrawn request still succeeds.
 Pass the publish-request id as a positional argument or via --id (find it with
 "civitai app status").
 
-CONFIRMATION: a withdraw takes the submission out of review and only a new
-submit puts the app back, so an interactive run asks first. Pass --yes/-y to
+CONFIRMATION: a withdraw takes the submission out of review — only a new submit
+puts it back, and a withdrawn moderator-required re-review leaves the listing
+down until a moderator relists it — so an interactive run asks first. Pass --yes/-y to
 skip the prompt in a script; a non-interactive shell without --yes REFUSES
 rather than withdrawing silently.`,
 		Example: `  civitai app withdraw pubreq_01H        # withdraw by publish-request id (asks first)
@@ -151,7 +164,7 @@ rather than withdrawing silently.`,
 			// a user whose only signal was a bare "Withdrew …" and rc=0. The fact it
 			// states changed with civitai/civitai#12500 (the listing is now kept);
 			// the reason to print it at all did not.
-			fmt.Fprintln(errw, ui.For(errw).Dim(withdrawKeepsListing+"."))
+			fmt.Fprintln(errw, ui.For(errw).Dim(withdrawListingNote))
 			return nil
 		},
 	}
@@ -192,16 +205,16 @@ func confirmWithdraw(cmd *cobra.Command, publishRequestID string, assumeYes bool
 		return nil
 	}
 	if !stdinIsTTY() {
-		return fmt.Errorf("refusing to withdraw without --yes in a non-interactive shell — it takes %s out of review. %s. "+
+		return fmt.Errorf("refusing to withdraw without --yes in a non-interactive shell — it takes %s out of review. %s "+
 			"Pass --yes to confirm, or raise the version and run `civitai app submit` to update it instead",
-			publishRequestID, withdrawKeepsListing)
+			publishRequestID, withdrawListingNote)
 	}
 
 	errw := cmd.ErrOrStderr()
 	st := ui.For(errw)
 	fmt.Fprintf(errw, "About to withdraw %s.\n", publishRequestID)
 	fmt.Fprintln(errw, st.Dim("It leaves review; to UPDATE it instead, raise the version and run `civitai app submit` again."))
-	fmt.Fprintln(errw, st.Dim(withdrawKeepsListing+"."))
+	fmt.Fprintln(errw, st.Dim(withdrawListingNote))
 	fmt.Fprint(errw, "Withdraw it? [y/N]: ")
 
 	r := bufio.NewReader(cmd.InOrStdin())

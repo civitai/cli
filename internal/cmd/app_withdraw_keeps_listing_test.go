@@ -36,8 +36,9 @@ func TestAppWithdrawSuccessLineSaysTheListingIsKept(t *testing.T) {
 	if n := hits.Load(); n != 1 {
 		t.Fatalf("--yes issued %d request(s), want exactly 1", n)
 	}
-	const wantErr = "The store listing and its media are kept — a new submit of this app picks them up. " +
-		"With nothing in review, someone else can claim its name after 14 days without activity.\n"
+	const wantErr = "For a first version, the draft store listing and its media are kept — a new submit picks them up; " +
+		"with nothing in review, someone else can claim its name after 14 days without activity. " +
+		"An approved app keeps its live listing, unless this was a moderator-required re-review (see --help).\n"
 	if errb != wantErr {
 		t.Errorf("post-withdraw note:\n  got  %q\n  want %q", errb, wantErr)
 	}
@@ -55,8 +56,9 @@ func TestAppWithdrawRefusalSaysTheListingIsKept(t *testing.T) {
 		t.Fatal("a non-TTY withdraw without --yes must refuse")
 	}
 	const want = "refusing to withdraw without --yes in a non-interactive shell — it takes pubreq_01H out of review. " +
-		"The store listing and its media are kept — a new submit of this app picks them up. " +
-		"With nothing in review, someone else can claim its name after 14 days without activity. " +
+		"For a first version, the draft store listing and its media are kept — a new submit picks them up; " +
+		"with nothing in review, someone else can claim its name after 14 days without activity. " +
+		"An approved app keeps its live listing, unless this was a moderator-required re-review (see --help). " +
 		"Pass --yes to confirm, or raise the version and run `civitai app submit` to update it instead"
 	if err.Error() != want {
 		t.Errorf("refusal:\n  got  %q\n  want %q", err.Error(), want)
@@ -75,8 +77,9 @@ func TestConfirmWithdrawPromptSaysTheListingIsKept(t *testing.T) {
 	}
 	const want = "About to withdraw pubreq_01H.\n" +
 		"It leaves review; to UPDATE it instead, raise the version and run `civitai app submit` again.\n" +
-		"The store listing and its media are kept — a new submit of this app picks them up. " +
-		"With nothing in review, someone else can claim its name after 14 days without activity.\n" +
+		"For a first version, the draft store listing and its media are kept — a new submit picks them up; " +
+		"with nothing in review, someone else can claim its name after 14 days without activity. " +
+		"An approved app keeps its live listing, unless this was a moderator-required re-review (see --help).\n" +
 		"Withdraw it? [y/N]: "
 	if out.String() != want {
 		t.Errorf("prompt:\n  got  %q\n  want %q", out.String(), want)
@@ -93,13 +96,18 @@ func TestWithdrawHelpSaysTheListingIsKept(t *testing.T) {
 	}
 	got := norm(out)
 	for _, want := range []string{
-		"WHAT HAPPENS TO THE STORE LISTING — The store listing and its media are kept — a new submit of this app " +
-			"picks them up. With nothing in review, someone else can claim its name after 14 days without activity.",
+		"WHAT HAPPENS TO THE STORE LISTING — For a first version, the draft store listing and its media are kept — " +
+			"a new submit picks them up; with nothing in review, someone else can claim its name after 14 days " +
+			"without activity. An approved app keeps its live listing, unless this was a moderator-required re-review.",
+		// Through "relists it." so the re-review exception cannot be deleted silently.
 		"For a first version that listing is a draft: its name, links, icon, cover and screenshots stay on it, " +
-			"and a submit of the same app reuses it. An app that is already approved keeps its live listing;",
+			"and a submit of the same app reuses it. An app that is already approved keeps its live listing; " +
+			"the one exception is a re-review a moderator required, whose withdraw takes the listing down until " +
+			"a moderator relists it.",
 		"Withdrawing is idempotent: withdrawing an already-withdrawn request still succeeds.",
-		"CONFIRMATION: a withdraw takes the submission out of review and only a new submit puts the app back, " +
-			"so an interactive run asks first. Pass --yes/-y to skip the prompt in a script; a non-interactive " +
+		"CONFIRMATION: a withdraw takes the submission out of review — only a new submit puts it back, and a " +
+			"withdrawn moderator-required re-review leaves the listing down until a moderator relists it — so an " +
+			"interactive run asks first. Pass --yes/-y to skip the prompt in a script; a non-interactive " +
 			"shell without --yes REFUSES rather than withdrawing silently.",
 	} {
 		if !strings.Contains(got, want) {
@@ -108,7 +116,7 @@ func TestWithdrawHelpSaysTheListingIsKept(t *testing.T) {
 	}
 	for _, gone := range []string{"DELETES", "deleting a listing", "EMPTY listing", "does not come back",
 		"copy the captions", "NOT A FREE REPAIR", "WITH RESPECT TO THE SUBMISSION ONLY", "expires", "at most 5"} {
-		if strings.Contains(out, gone) {
+		if strings.Contains(got, gone) {
 			t.Errorf("`app withdraw --help` still carries the retracted claim %q", gone)
 		}
 	}
