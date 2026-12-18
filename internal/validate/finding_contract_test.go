@@ -1058,6 +1058,21 @@ func fieldCoverageCorpus() []fieldFixture {
 			}`},
 		},
 		{
+			name: "auth oauth without user:read:self (oauthBaselineScopeChecks)",
+			files: map[string]string{"block.manifest.json": `{
+			  "targets": [{"slotId": "model.sidebar_top"}],
+			  "blockId": "cov-block",
+			  "name": "Coverage Block",
+			  "version": "1.0.0",
+			  "description": "oauth without the baseline scope",
+			  "author": "tester",
+			  "contentRating": "g",
+			  "auth": "oauth",
+			  "scopes": ["models:read:self"],
+			  "iframe": {"sandbox": "allow-scripts", "minHeight": 400, "resizable": false}
+			}`},
+		},
+		{
 			// All THREE goods rules in one manifest, because goodsChecks stops
 			// at the first hit PER ENTRY — one entry could only ever reach one
 			// of them, and a corpus fixture that trips a single branch leaves

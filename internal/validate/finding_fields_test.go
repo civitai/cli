@@ -129,6 +129,9 @@ func findingFieldLedger() []fieldExpectation {
 			"the map the author must ADD entries to. Not `scopes` — the declared scopes " +
 				"are correct — and not per-scope, because the server emits ONE message " +
 				"naming them all and this mirror is byte-identical on purpose"},
+		{`auth "oauth" requires the user:read:self scope`, "scopes",
+			"the array the author must ADD user:read:self to; the other way out " +
+				"(auth \"block-token\") is named in the message"},
 
 		// --- semantic.go: goodsChecks -----------------------------------
 		// PER-ELEMENT-AND-SUB-KEY throughout, unlike the sensitive-scope rule

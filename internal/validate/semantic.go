@@ -196,6 +196,11 @@ func semanticChecks(generic any) []Finding {
 	// instead of eating a server 400 after a full package+submit round-trip.
 	errs = append(errs, sensitiveScopeJustificationChecks(m)...)
 
+	// `auth: "oauth"` must declare `user:read:self` — the server refuses it at
+	// submit (block-manifest-validator: oauthMissingBaselineScopeError). Same
+	// contract as the mirror above: the server's exact sentence, locally.
+	errs = append(errs, oauthBaselineScopeChecks(m)...)
+
 	// The three `goods` rules the vendored JSON Schema cannot express. Same
 	// contract as the sensitive-scope mirror above: fail locally with the
 	// server's own words instead of eating a 400 after a full package+submit.
@@ -543,6 +548,49 @@ func sensitiveScopeJustificationChecks(generic map[string]any) []Finding {
 		"sensitive scopes require a justification — add a non-empty scopeJustifications entry for: "+
 			strings.Join(unjustified, ", "),
 	)}
+}
+
+// oauthBaselineScope mirrors OAUTH_BASELINE_BLOCK_SCOPE in the server's
+// block-scope.constants.ts: the scope every OAuth app token carries.
+const oauthBaselineScope = "user:read:self"
+
+// oauthMissingBaselineScopeMessage is the server's oauthMissingBaselineScopeError
+// (civitai → src/server/services/block-manifest-validator.service.ts), byte for
+// byte. A test pins the whole string; change both together.
+var oauthMissingBaselineScopeMessage = `auth "oauth" requires the ` + oauthBaselineScope +
+	` scope: this manifest sets "auth" to "oauth" but does not declare ` + oauthBaselineScope +
+	` in "scopes". Every OAuth token carries ` + oauthBaselineScope + `, so without it no ` +
+	`OAuth token can be minted for this app — the host falls back to a block token, and APIs ` +
+	`that need an OAuth token (the orchestrator, for one) reject that block token with 401. ` +
+	`Fix it either way: add "` + oauthBaselineScope + `" to "scopes", or set "auth" to "block-token".`
+
+// oauthBaselineScopeChecks refuses `auth: "oauth"` without `user:read:self`,
+// mirroring the server rule. Without the scope the host can never mint the app
+// an OAuth token and falls back to a block token, which OAuth-only APIs (the
+// orchestrator) reject with 401 — so the app loads fine and every such call
+// fails.
+//
+// Mirrors the server's conditions exactly: `auth` must EQUAL "oauth" (an invalid
+// value is the schema's finding, not this one), and `scopes` must be an array
+// (a non-array is the schema's finding too); non-string entries are ignored.
+//
+// FIELD: `scopes` — the array the author must add the scope to (the "X requires
+// Y" convention in semanticChecks). Setting `auth` to "block-token" is the
+// other way out, and the message names it.
+func oauthBaselineScopeChecks(generic map[string]any) []Finding {
+	if auth, _ := generic["auth"].(string); auth != "oauth" {
+		return nil
+	}
+	scopes, ok := generic["scopes"].([]any)
+	if !ok {
+		return nil
+	}
+	for _, s := range scopes {
+		if s == oauthBaselineScope {
+			return nil
+		}
+	}
+	return []Finding{newFinding("scopes", oauthMissingBaselineScopeMessage)}
 }
 
 // scopeJustificationChecks enforces that every key in scopeJustifications is a
