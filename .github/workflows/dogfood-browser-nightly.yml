@@ -46,7 +46,7 @@ jobs:
       # run must not write the shared Go cache (.github/actions/setup-go).
       - uses: ./.github/actions/setup-go
         with:
-          go-version: "1.26"
+          go-version: "1.27"
 
       - name: resolve and smoke-test a browser for the render-oracle tests
         run: ./scripts/dogfood/ci-browser.sh
