@@ -358,7 +358,7 @@ jobs:
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v8
         with:
-          version: v2.12.2
+          version: v2.16.0
 
   # Drift-guard: the vendored block-manifest schema (go:embed'd for offline
   # `civitai app validate`) must stay identical to the canonical the platform
