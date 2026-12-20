@@ -69,7 +69,7 @@ func findingFieldLedger() []fieldExpectation {
 			"the schema's pattern is on buildCommand's own value"},
 		{"buildCommand: maxLength", "buildCommand",
 			"the length constraint is on buildCommand's own value"},
-		{"outputDir: not failed", "outputDir",
+		{"outputDir: 'not' failed", "outputDir",
 			"the schema locates this `not` violation at outputDir"},
 		{"iframe.minHeight: maximum", "iframe.minHeight",
 			"the range constraint is on iframe.minHeight's own value"},
