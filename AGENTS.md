@@ -30,9 +30,9 @@ anchors, two of them from generated or verbatim-pinned prose.
 
 ## Stack (exact versions — don't assume training-data defaults)
 
-- **Go 1.25+** (`go.mod` says `go 1.25.0`). Single-binary CLI, no CGO
+- **Go 1.26+** (`go.mod` says `go 1.26.0`). Single-binary CLI, no CGO
   (`CGO_ENABLED=0`).
-- **Cobra v1.8.1** (command tree) + **Viper v1.19.0** (config), in the
+- **Cobra v1.10.2** (command tree) + **Viper v1.21.0** (config), in the
   `gh` / `kubectl` / `stripe` mold.
 - JSON Schema validation via **santhosh-tekuri/jsonschema/v6**; self-update via
   **minio/selfupdate**. Release tooling: **goreleaser v2**.

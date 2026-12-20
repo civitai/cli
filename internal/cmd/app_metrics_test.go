@@ -979,7 +979,7 @@ func TestAppMetricsJSONFlagRendersAsABoolean(t *testing.T) {
 		t.Fatalf("app metrics --help: %v", err)
 	}
 	// A boolean flag's help line is "--json" then padding then the description.
-	if !regexp.MustCompile(`--json\s{2,}emit`).MatchString(out) {
+	if !regexp.MustCompile(`--json\[=true\|false\]\s{2,}emit`).MatchString(out) {
 		t.Errorf("--json should render as a valueless boolean flag:\n%s", out)
 	}
 	if regexp.MustCompile(`--json\s+notOwned`).MatchString(out) {

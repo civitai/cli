@@ -78,7 +78,7 @@ contract, and **packages/submits** it for review.
   - [Homebrew (macOS and Linux)](#homebrew-macos-and-linux)
   - [Nix flake](#nix-flake)
   - [Prebuilt binary](#prebuilt-binary)
-  - [Go install (from source, Go 1.25+)](#go-install-from-source-go-125)
+  - [Go install (from source, Go 1.26+)](#go-install-from-source-go-126)
 - [Quickstart: browse & download](#quickstart-browse--download)
 - [Quickstart: build an App Block](#quickstart-build-an-app-block)
 - [Command reference](#command-reference) — a link to the generated CLI reference
@@ -157,7 +157,7 @@ renders (`homebrew_casks:`) with both `darwin` and `linux` archives (amd64 and
 arm64), so the same command installs on macOS and on Linux. Installing a cask
 on Linux needs a current Homebrew; if yours refuses it, use [npm](#npm-node),
 the [Nix flake](#nix-flake), a [prebuilt binary](#prebuilt-binary) or
-[`go install`](#go-install-from-source-go-125). To update it, see
+[`go install`](#go-install-from-source-go-126). To update it, see
 [Upgrading](#upgrading).
 
 ### Nix flake
@@ -200,7 +200,7 @@ sudo mv civitai /usr/local/bin/
 civitai version
 ```
 
-### Go install (from source, Go 1.25+)
+### Go install (from source, Go 1.26+)
 
 ```bash
 go install github.com/civitai/cli/cmd/civitai@latest
@@ -2224,7 +2224,7 @@ calling a change done. It errors out when `golangci-lint` is not on `PATH`
 rather than degrading to something weaker, which is what makes a clean run mean
 anything.
 
-- **Language:** Go 1.25, [Cobra](https://github.com/spf13/cobra) (commands) +
+- **Language:** Go 1.26, [Cobra](https://github.com/spf13/cobra) (commands) +
   [Viper](https://github.com/spf13/viper) (config).
 - **Layout / conventions / how to add a command / the CI job list / the release
   process:** see
