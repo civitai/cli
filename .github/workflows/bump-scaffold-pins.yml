@@ -150,7 +150,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.26"
+          go-version: "1.27"
           cache: true
 
       # 🔴 node 24 — KEEP IT ALIGNED WITH `ci.yml`, and do not drop back to 22.
@@ -240,7 +240,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.26"
+          go-version: "1.27"
           cache: true
 
       # 🔴 node 24 — same invariant as every other scaffold-and-install job here;
@@ -314,7 +314,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.26"
+          go-version: "1.27"
           cache: true
 
       - name: bump stale @civitai/* scaffold pins

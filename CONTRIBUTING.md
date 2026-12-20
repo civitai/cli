@@ -5,7 +5,7 @@ focused Go project; contributions of all sizes are welcome.
 
 ## Getting set up
 
-You need **Go 1.26+**. Clone the repo and run:
+You need **Go 1.27+**. Clone the repo and run:
 
 ```bash
 make ci     # go mod tidy + go vet + go test ./... + go build ./...

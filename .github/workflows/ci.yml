@@ -94,7 +94,7 @@ jobs:
       - uses: ./.github/actions/setup-go
         id: go
         with:
-          go-version: "1.26"
+          go-version: "1.27"
 
       - name: go vet
         run: go vet ./...
@@ -327,7 +327,7 @@ jobs:
       - uses: ./.github/actions/setup-go
         if: steps.decide.outcome != 'success' || steps.decide.outputs.run != 'false'
         with:
-          go-version: "1.26"
+          go-version: "1.27"
 
       - name: resolve and smoke-test a browser for the render-oracle tests
         if: steps.decide.outcome != 'success' || steps.decide.outputs.run != 'false'
@@ -353,7 +353,7 @@ jobs:
       # with no Go cache at all.
       - uses: ./.github/actions/setup-go
         with:
-          go-version: "1.26"
+          go-version: "1.27"
 
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v8
@@ -409,7 +409,7 @@ jobs:
       # Restore-only, like every job but build-test (see the action).
       - uses: ./.github/actions/setup-go
         with:
-          go-version: "1.26"
+          go-version: "1.27"
 
       # node 24 (npm 11), NOT 22 (npm 10). npm 10's arborist crashes with
       # `Cannot read properties of null (reading 'edgesOut')` while walking
