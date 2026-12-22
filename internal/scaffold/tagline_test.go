@@ -137,32 +137,32 @@ func TestTaglineFromNameStaysInsideTheSchemaBounds(t *testing.T) {
 		{
 			name: "an ordinary name",
 			in:   "Batch Upscaler",
-			want: "Batch Upscaler - a Civitai app",
+			want: "Batch Upscaler, built on Civitai",
 			why:  "the whole normalised string is pinned, so a reword has to be re-approved deliberately",
 		},
 		{
 			name: "surrounding and interior whitespace is normalised",
 			in:   "  Batch\t\nUpscaler  ",
-			want: "Batch Upscaler - a Civitai app",
+			want: "Batch Upscaler, built on Civitai",
 			why:  "a tab or a newline is illegal raw inside a JSON string, and padding moves the raw length",
 		},
 		{
 			name: "a quote and a backslash are dropped, not escaped",
 			in:   `The "Best" C:\Upscaler`,
-			want: "The Best C:Upscaler - a Civitai app",
+			want: "The Best C:Upscaler, built on Civitai",
 			why: "the template substitutes this into a JSON string literal by hand; an unescaped quote " +
 				"renders a manifest no parser accepts",
 		},
 		{
 			name: "a name that normalises to nothing gets the fallback",
 			in:   "   \t  ",
-			want: "A Civitai app",
+			want: "Built on Civitai",
 			why:  "`minLength: 1` plus `pattern: \"\\\\S\"` refuse the empty and the whitespace-only string",
 		},
 		{
 			name: "control characters are dropped",
 			in:   "Batch\x00\x07Upscaler",
-			want: "BatchUpscaler - a Civitai app",
+			want: "BatchUpscaler, built on Civitai",
 			why:  "a control byte renders a JSON document no parser accepts",
 		},
 		{
