@@ -21,14 +21,14 @@ import (
 // it replaces: it satisfies `doctor` while putting literal TODO text on a public
 // store card, so the problem stops being reported at the exact moment it becomes
 // visible to users. What the scaffold KNOWS is the name the author just gave
-// `civitai app create`, and "<Name> - a Civitai app" is a true sentence about
+// `civitai app create`, and "<Name>, built on Civitai" is a true sentence about
 // every app this scaffold produces. It is a real default, not a marker, and it is
-// obviously worth replacing without pretending to be unfinished.
+// obviously worth replacing without pretending to be unfinished. It says what the
+// app is built on, never whose it is: "a Civitai app" reads as made by Civitai.
 
 // taglineSuffix is what a derived tagline appends to the app's name. ASCII on
-// purpose: no template in this scaffold ships a non-ASCII byte today, and an
-// em-dash here would make this the first one for a purely cosmetic gain.
-const taglineSuffix = " - a Civitai app"
+// purpose: no template in this scaffold ships a non-ASCII byte today.
+const taglineSuffix = ", built on Civitai"
 
 // taglineMaxRunes is the bound the canonical schema publishes for `tagline`
 // (`maxLength: 140` in schema/app-block.manifest.schema.json, matching the
@@ -48,7 +48,7 @@ const taglineMaxRunes = 140
 // a whitespace-only string are both schema-INVALID, and `app init` validates the
 // manifest it just wrote — so this arm is what keeps a pathological name from
 // turning into an "internal error: scaffolded manifest failed validation".
-const taglineFallback = "A Civitai app"
+const taglineFallback = "Built on Civitai"
 
 // TaglineFromName derives a scaffolded app's store tagline from its display name.
 //
@@ -67,7 +67,7 @@ const taglineFallback = "A Civitai app"
 // function is only responsible for what IT emits.)
 //
 // 🔴 THE LENGTH ARM TRUNCATES THE NAME, NOT THE RESULT. Cutting the composed
-// string would leave a half-written " - a Civitai a", which reads as a bug rather
+// string would leave a half-written ", built on Civ", which reads as a bug rather
 // than as a long name; reserving room for the suffix keeps every output a
 // complete sentence. `name` has no length cap in the schema, so this arm is
 // reachable rather than defensive.
