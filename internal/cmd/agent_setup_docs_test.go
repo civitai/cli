@@ -595,9 +595,12 @@ type docsProbeResult struct {
 // 🔴 REDIRECTS ARE NOT FOLLOWED, BECAUSE THE SPELLING IS THE CLAIM. Go's
 // default CheckRedirect follows up to 10 hops, so a probe that reports 200 is
 // reporting on wherever it LANDED, not on the URL written into the block.
-// Measured 2026-09-11: `/apps/guide` answers 301 to
-// `http://developer.civitai.com/apps/guide/` — a different spelling, and a
-// downgrade to cleartext http — which a following probe scores as a clean 200.
+// Measured 2026-09-11: `/apps/guide` answered 301 to `/apps/guide/` over
+// cleartext `http:` — a different spelling, and a downgrade — which a following
+// probe scores as a clean 200. Re-measured 2026-12-24 (#1002): the hop now lands
+// on https, but it is still a hop, so the rule stands. (The target is written
+// without its scheme on purpose: spelled whole, it is a cleartext address in this
+// file that TestEveryShippedDocsURLResolves reports as a MOVED DOCS LINK.)
 //
 // 🔴 IT IS SHARED ON PURPOSE, AND THAT IS THE ONE-RULE-ONE-PLACE ARGUMENT, NOT
 // TIDINESS. A second prober with its own client is a second place the
@@ -997,9 +1000,9 @@ func orNone(s string) string {
 // MEASURED RATHER THAN ASSUMED. Re-measured 2026-09-11 from this host, over real
 // HTTP, with the probe's own User-Agent and WITHOUT following redirects:
 //
-//	/apps/guide       301 -> http://developer.civitai.com/apps/guide/
+//	/apps/guide       301 -> /apps/guide/ over cleartext http:
 //	/apps/guide/      200
-//	/apps/reference   301 -> http://developer.civitai.com/apps/reference/
+//	/apps/reference   301 -> /apps/reference/ over cleartext http:
 //	/apps/reference/  200
 //	/apps/examples    200
 //	/apps/examples/   404
@@ -1008,13 +1011,16 @@ func orNone(s string) string {
 //	/llms.txt         200
 //
 // All four URLs the block ships answer 200 at exactly the spelling they ship,
-// with zero hops.
+// with zero hops. Re-measured 2026-12-24 (#1002): every hop now lands on
+// https, and `/apps/examples/` and `/apps/showcase/` 301 to their slashless
+// spelling instead of 404ing — still not the spelling, so the rule is unchanged.
+// Full table: claudedocs/decisions/36-agents-block-per-project.md.
 //
 // 🔴 A PREVIOUS VERSION OF THIS COMMENT WAS WRONG AND IS WITHDRAWN, NOT REPLACED
 // WITH A NARROWER CLAIM. It said `/apps/showcase` is 200 while `/apps/showcase/`
 // 404s — that part re-measures true — and then that "`/apps/guide/` is the other
-// way round", which reads as `/apps/guide` 404ing. It does not: it 301s, and the
-// hop lands on cleartext http. There is no site-wide rule here to state in its
+// way round", which reads as `/apps/guide` 404ing. It does not: it 301s (and on
+// 2026-09-11 the hop landed on cleartext http). There is no site-wide rule here to state in its
 // place, and the two redirecting paths are the reason a probe that FOLLOWS hops
 // cannot tell you whether the spelling you ship is the one the site serves. Each
 // URL's spelling is a measurement. Do not tidy one by eye; run the probe above.

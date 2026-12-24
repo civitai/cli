@@ -46,7 +46,8 @@ package cmd
 // CALLER. Because that prober is deliberately laxer, and the laxity is correct
 // for its corpus and wrong for this one. It FOLLOWS REDIRECTS (it sets no
 // CheckRedirect), so it scores a 301 as a clean 200 — exactly the failure this
-// repo has measured on this host, where `/apps/guide` 301s to *cleartext* http;
+// repo has measured on this host, where `/apps/guide` 301s (to *cleartext* http
+// on 2026-09-11; to https when re-measured 2026-12-24);
 // and it has no negative control, so it cannot tell a live page from a host
 // answering OK to everything. Widening it would have meant either giving up those
 // two properties for the docs corpus, or imposing them on ~50 unrelated

@@ -98,6 +98,17 @@ var notAPage = map[string]string{
 	// the same commit that put the addresses in README.md, from that probe.
 	"https://civitai.com/apps/build?request-access=1": "onsite access-request form; signed-in only, measured 404 to an anonymous GET",
 	"https://civitai.com/apps/submit":                 "developer-terms page; signed-in only, measured 404 to an anonymous GET",
+
+	// MEASURED RED, #1015: the weekly run went red on 2026-12-07, the first
+	// schedule after #1011 (2026-12-05) wrote this address into `## Browse the App store`. It is
+	// NOT a page and NOT a moved route: it is the `service/app-submit@1` fallback
+	// ENDPOINT (internal/registry/registry.go's URNAppSubmit), a route PREFIX the
+	// CLI composes `submit-version` / `submissions` under, so the README spells it
+	// as the exact value of that constant. Nothing is served at the bare prefix.
+	// Measured 2026-12-24, anonymous: the bare prefix 404s (its trailing-slash
+	// form 308s to it), while the routes under it are live — `/submissions` 401,
+	// `/submit-version` 405 to a GET and 401 to a POST, `/sdk-floor` 200.
+	"https://civitai.com/api/v1/blocks": "app-submit fallback endpoint (a route prefix the CLI composes paths under); the bare prefix serves nothing, measured 404 while its routes answer 401/405/200",
 }
 
 // placeholderHosts are hosts the README uses ON PURPOSE to mean "your address
