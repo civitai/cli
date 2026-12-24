@@ -56,12 +56,10 @@ func TestGenerateRefusesAnOutputTargetThatIsAnExistingDirectory(t *testing.T) {
 		name      string
 		dirOutput int // which output's target is pre-created as a directory
 		force     bool
-		wantSeen  int // blob requests: none — every target is checked before any fetch
-		wantSaved []string
 	}{
-		{"second output, no --force", 2, false, 0, nil},
-		{"second output, --force", 2, true, 0, nil},
-		{"first output, no --force", 1, false, 0, nil},
+		{"second output, no --force", 2, false},
+		{"second output, --force", 2, true},
+		{"first output, no --force", 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -70,7 +68,7 @@ func TestGenerateRefusesAnOutputTargetThatIsAnExistingDirectory(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			seen, stderr, err := runGenerateTwoOutputs(t, dir, tc.force)
+			seen, _, err := runGenerateTwoOutputs(t, dir, tc.force)
 			if err == nil {
 				t.Fatal("generate exited 0 with a directory at an output target")
 			}
@@ -79,23 +77,13 @@ func TestGenerateRefusesAnOutputTargetThatIsAnExistingDirectory(t *testing.T) {
 			}
 			assertGenericExit(t, err)
 
-			// THE #1030 PROPERTY: the doomed output is never fetched.
-			if len(seen) != tc.wantSeen {
-				t.Errorf("the blob host saw %d request(s), want %d — the directory target must be refused before its fetch", len(seen), tc.wantSeen)
+			// THE #1030/#1031 PROPERTY: no output is fetched — not even one
+			// whose own target is free — and nothing is saved.
+			if len(seen) != 0 {
+				t.Errorf("the blob host saw %d request(s), want 0 — a directory at any target must be refused before the first fetch", len(seen))
 			}
-
-			// Nothing is saved: the refusal comes before the first byte moves.
-			for _, name := range tc.wantSaved {
-				if b, err := os.ReadFile(filepath.Join(dir, name)); err != nil || !strings.HasPrefix(string(b), "image-bytes") {
-					t.Errorf("%s should have been saved before the refusal: %q, %v", name, b, err)
-				}
-			}
-			entries, _ := os.ReadDir(dir)
-			if len(entries) != len(tc.wantSaved)+1 {
-				t.Errorf("dir holds %v, want the saved outputs %v plus the directory", entries, tc.wantSaved)
-			}
-			if len(tc.wantSaved) > 0 && !strings.Contains(stderr, "1 of 2 output(s) were saved before this failed") {
-				t.Errorf("stderr should report the partial save:\n%s", stderr)
+			if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+				t.Errorf("dir holds %v, want only the directory", entries)
 			}
 
 			// The directory is untouched and no .part was left beside it.
