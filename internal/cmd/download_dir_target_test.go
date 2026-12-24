@@ -195,3 +195,33 @@ func TestDownloadDirectoryTargetControls(t *testing.T) {
 		}
 	})
 }
+
+// TestDirTargetRefusalAdviceNamesOnlyFlagsTheModeAccepts: the refusal's advice
+// must not name a flag that conflicts with the current mode (--out conflicts
+// with --all and --layout; --out-dir with --layout), or following it is a usage
+// error. Whole strings pinned per mode.
+func TestDirTargetRefusalAdviceNamesOnlyFlagsTheModeAccepts(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "m.safetensors")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pre := "refusing to download: target " + dir + " is an existing directory — "
+	for _, tc := range []struct {
+		name string
+		o    downloadOpts
+		want string
+	}{
+		{"single file", downloadOpts{}, pre + "move it aside, or choose another path with --out <file> or --out-dir <dir>"},
+		{"--all", downloadOpts{all: true}, pre + "move it aside, or choose another directory with --out-dir <dir>"},
+		{"--layout", downloadOpts{layout: "comfyui"}, pre + "move it aside"},
+		{"--layout --all", downloadOpts{layout: "comfyui", all: true}, pre + "move it aside"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := tc.o
+			err := checkTargetNotDir(dir, &o)
+			if err == nil || err.Error() != tc.want {
+				t.Errorf("got  %v\nwant %s", err, tc.want)
+			}
+		})
+	}
+}

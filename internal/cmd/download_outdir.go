@@ -44,7 +44,17 @@ func checkTargetNotDir(target string, o *downloadOpts) error {
 	if o.out != "" {
 		return fmt.Errorf("refusing to download: --out %s is an existing directory, not a file path — pass a file path inside it, or use --out-dir to save the file there under its server name", o.out)
 	}
-	return fmt.Errorf("refusing to download: target %s is an existing directory — move it aside, or choose another path with --out <file> or --out-dir <dir>", safeTermSingle(target))
+	// The advice names only flags the current mode accepts: --out conflicts with
+	// --all and with --layout, and --out-dir conflicts with --layout, so a hint
+	// naming them there would send the user straight into a usage error.
+	advice := "move it aside, or choose another path with --out <file> or --out-dir <dir>"
+	switch {
+	case o.layout != "":
+		advice = "move it aside"
+	case o.all:
+		advice = "move it aside, or choose another directory with --out-dir <dir>"
+	}
+	return fmt.Errorf("refusing to download: target %s is an existing directory — %s", safeTermSingle(target), advice)
 }
 
 // checkOutputDir predicts, WITHOUT creating anything, whether the real run's
