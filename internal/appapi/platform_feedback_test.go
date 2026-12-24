@@ -427,7 +427,10 @@ func TestValidateRefusesEveryOtherContractViolation(t *testing.T) {
 		{"client version with a space", "report.client.version", func(in *PlatformFeedbackCreateInput) { in.Report.Client.Version = "0.1 beta" }},
 		{"client version empty", "report.client.version", func(in *PlatformFeedbackCreateInput) { in.Report.Client.Version = "" }},
 		{"docUrl on another host", "report.docUrl", func(in *PlatformFeedbackCreateInput) { in.Report.DocURL = "https://civitai.com/apps" }},
-		{"docUrl over http", "report.docUrl", func(in *PlatformFeedbackCreateInput) { in.Report.DocURL = "http://developer.civitai.com/apps/" }},
+		// The scheme and the rest are two literals ON PURPOSE: this is a deliberately
+		// wrong address, and spelled whole it lands in TestEveryShippedDocsURLResolves'
+		// corpus as a MOVED DOCS LINK (#1002) — the mechanism its header prescribes.
+		{"docUrl over http", "report.docUrl", func(in *PlatformFeedbackCreateInput) { in.Report.DocURL = "http://" + "developer.civitai.com/apps/" }},
 		{"exitCode below range", "report.exitCode", func(in *PlatformFeedbackCreateInput) { in.Report.ExitCode = intPtr(-1) }},
 		{"exitCode above range", "report.exitCode", func(in *PlatformFeedbackCreateInput) { in.Report.ExitCode = intPtr(256) }},
 		{"httpStatus below range", "report.httpStatus", func(in *PlatformFeedbackCreateInput) { in.Report.HTTPStatus = intPtr(99) }},

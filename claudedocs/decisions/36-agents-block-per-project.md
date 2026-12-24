@@ -368,9 +368,9 @@ same host with the probe's own User-Agent and `CheckRedirect` disabled:
 
 | Probe | Result |
 |---|---|
-| `developer.civitai.com/apps/guide` | `301` → `http://developer.civitai.com/apps/guide/` |
+| `developer.civitai.com/apps/guide` | `301` → `developer.civitai.com/apps/guide/` over cleartext `http:` |
 | `developer.civitai.com/apps/guide/` | `200` |
-| `developer.civitai.com/apps/reference` | `301` → `http://developer.civitai.com/apps/reference/` |
+| `developer.civitai.com/apps/reference` | `301` → `developer.civitai.com/apps/reference/` over cleartext `http:` |
 | `developer.civitai.com/apps/reference/` | `200` |
 | `developer.civitai.com/apps/examples` | `200` |
 | `developer.civitai.com/apps/examples/` | `404` |
@@ -382,6 +382,30 @@ same host with the probe's own User-Agent and `CheckRedirect` disabled:
 All four URLs the block ships answer `200` at exactly the spelling they ship,
 with **zero** hops. Note the redirect target's scheme: the hop lands on cleartext
 `http`, so a following probe scores an https→http downgrade as a clean `200`.
+
+The two redirect targets above are written WITHOUT their scheme on purpose
+(#1002): spelled whole, a cleartext address in this record is read by
+`TestEveryShippedDocsURLResolves` as a spelling this repo writes, and since the
+site stopped downgrading it reports a `MOVED DOCS LINK` against this file.
+
+### Re-measured 2026-12-24 (#1002), same method
+
+| Probe | Result |
+|---|---|
+| `developer.civitai.com/apps/guide` | `301` → `developer.civitai.com/apps/guide/` over `https:` |
+| `developer.civitai.com/apps/guide/` | `200` |
+| `developer.civitai.com/apps/reference` | `301` → `developer.civitai.com/apps/reference/` over `https:` |
+| `developer.civitai.com/apps/reference/` | `200` |
+| `developer.civitai.com/apps/examples` | `200` |
+| `developer.civitai.com/apps/examples/` | `301` → `developer.civitai.com/apps/examples` over `https:` (was `404`) |
+| `developer.civitai.com/apps/showcase` | `200` |
+| `developer.civitai.com/apps/showcase/` | `301` → `developer.civitai.com/apps/showcase` over `https:` (was `404`) |
+| `developer.civitai.com/llms.txt` | `200` |
+| cleartext `http:` + `developer.civitai.com/apps/`, `/apps/guide/`, `/apps/reference/` | `301` → the same path over `https:` |
+
+The https→http downgrade is GONE: every hop measured lands on `https`. The rule
+it motivated stands regardless — the probe still does not follow redirects,
+because the spelling is the claim and a hop is still a different spelling.
 
 ### The trailing slash is measured, never tidied
 
