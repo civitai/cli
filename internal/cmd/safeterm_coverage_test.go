@@ -313,6 +313,10 @@ var safeTermCoveredBy = map[string]safeTermCoverage{
 			"which the two `*url.Error carries the runes %q does not escape` / `real client's https " +
 			"refusal` subtests now supply. The `create output directory` error is deliberately NOT here: " +
 			"its `dir` is user-typed only (#572)"},
+	"checkTargetNotDir": {"TestDownloadRefusalSanitizesAServerNamedDirectoryTarget",
+		"the #1027 refusal of a target that is an existing directory, on stderr (real run) and in the " +
+			"plan's `status: blocked` line (dry run). Under --out-dir/--layout the target's leaf is the " +
+			"server's files[].name. One call, on the non---out arm; the --out arm echoes the user's own path raw"},
 	"writePart": {"TestWritePartErrorsSanitizeTheServerName",
 		"the frame BETWEEN downloadOne and the progress writer, gated so the sibling-renderer split #566 " +
 			"is about cannot reappear one call frame down. MEASURED, 6 calls: `streaming <name>`, " +

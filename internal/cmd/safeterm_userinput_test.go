@@ -99,6 +99,7 @@ var bareIdentArgs = map[string]string{
 	"downloadBlobTo::target":         "MIXED: on generate's `Saved <target>` line. NOT via targetPath — on this path the target comes from planOutputTarget(o.outName,…), so the user half is the --out-name TEMPLATE rather than --out",
 	"downloadOne::target":            "MIXED: as targetPath, on the install error and the `Saved` line",
 	"presentTargetSatisfies::target": "MIXED: as targetPath, on the two `already present` lines",
+	"checkTargetNotDir::target":      "SERVER-LEAFED: only the non---out arm gates it, where targetPath built it as --out-dir/--layout dir joined with filepath.Base(SERVER file name); the --out arm prints o.out raw, because there the whole target is the user's own bytes (civitai/cli#1027)",
 	"printDownloadPlan::target":      "MIXED: as targetPath, on the plan's `target:` line",
 	"writePart::partPath":            "MIXED: `target` + \".part\", inheriting whichever origin its caller's target had — targetPath on the download path, planOutputTarget on the generate-output one",
 	"downloadStatusError::name":      "SERVER: a published file name, re-assigned through the gate in place",

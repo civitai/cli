@@ -130,10 +130,11 @@ Use --dry-run to print the resolved plan (files, file ids, sizes, SHA256,
 target paths, and whether a token will be sent) without transferring anything.
 It creates no file at all — not even a ".part". Whether a file actually needs a
 token is decided by the server, so the plan does not claim it. A dry run whose
-target cannot be resolved, or whose output directory the real run could not
-create (a path component is a regular file or a dangling symlink, or the
-nearest existing directory is not writable), fails with the real run's exit
-code and an error naming the directory. Not checked: whether an output
+target cannot be resolved, whose target is an existing directory (not a
+symlink to one), or whose output directory the real run could not create (a
+path component is a regular file or a dangling symlink, or the nearest existing
+directory is not writable), fails with the real run's exit code and an error
+naming the target or directory. Not checked: whether an output
 directory that ALREADY exists is writable — the real run fails that after
 the transfer starts.
 A target the real run would skip as already present is planned as "would skip"
@@ -677,8 +678,9 @@ func ambiguousStopError(id string, v *civitai.ModelVersionDetail, m *civitai.Mod
 // file is therefore never labelled "not required" — a gated file must never
 // look anonymous.
 //
-// A file whose target cannot be resolved (civitai/cli#941), or whose output
-// directory the real run's MkdirAll would fail to create (#963), is marked
+// A file whose target cannot be resolved (civitai/cli#941), whose target is an
+// existing real directory (#1027), or whose output directory the real run's
+// MkdirAll would fail to create (#963), is marked
 // blocked and, once the whole plan is printed, the FIRST such error is returned
 // — the same error, and so the same exit code, the real run stops with. A dry
 // run that exits 0 is a plan the real run will start.
@@ -737,6 +739,13 @@ func printDownloadPlan(out io.Writer, files []civitai.ModelVersionFile, o *downl
 			continue
 		case presentTrusted:
 			fmt.Fprintf(out, "  status: would skip — already present (not hash-checked)\n")
+			continue
+		}
+		if derr := checkTargetNotDir(target, o); derr != nil {
+			fmt.Fprintf(out, "  status: blocked — %v\n", derr)
+			if firstErr == nil {
+				firstErr = derr
+			}
 			continue
 		}
 		if derr := checkOutputDir(filepath.Dir(target)); derr != nil {
@@ -1060,6 +1069,11 @@ func downloadOne(ctx context.Context, dl civitai.Downloader, out, errW io.Writer
 	if presentTargetSatisfies(out, target, sha, verify, o.force) {
 		return true, nil
 	}
+	// A target that is an existing directory can never be installed (the final
+	// rename fails), so refuse BEFORE transferring anything (civitai/cli#1027).
+	if err := checkTargetNotDir(target, o); err != nil {
+		return false, err
+	}
 
 	// Deliberately NOT gated, unlike every other error below, because `dir` holds
 	// only bytes the USER typed and saferune's package doc is explicit that the
@@ -1177,7 +1191,7 @@ func presentTargetSatisfies(out io.Writer, target, sha string, verify, force boo
 type presentState int
 
 const (
-	presentAbsent   presentState = iota // download it (absent, a directory, --force, or a hash mismatch)
+	presentAbsent   presentState = iota // not skipped (absent, a directory — which checkTargetNotDir then refuses — --force, or a hash mismatch)
 	presentTrusted                      // skip: present and not verifying
 	presentVerified                     // skip: present and its SHA256 matches
 )
