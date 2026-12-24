@@ -17,6 +17,46 @@ func outputDirError(dir string, err error) error {
 	return fmt.Errorf("create output directory %s: %w", dir, err)
 }
 
+// checkTargetNotDir is the ONE refusal of a target that is an existing real
+// directory (civitai/cli#1027), shared by the real run (downloadOne) and the
+// dry-run plan (printDownloadPlan) so the two cannot drift. Without it the real
+// run streamed and hashed the WHOLE file and only then failed to rename the
+// ".part" over the directory ("rename X.part X: file exists"), while the dry
+// run planned "would download" and exited 0. It returns nil for anything else.
+//
+// os.Lstat, not os.Stat: a SYMLINK to a directory is not refused, because the
+// real run's rename replaces the link itself and succeeds (the issue's control).
+// A trailing slash ("--out link/") makes Lstat follow the link, which is right
+// too: the real run then writes "link/.part" inside the directory and fails the
+// rename onto it.
+//
+// The error is untagged → exit 1, the code the real run already exited with, so
+// a script branching on it sees no change; only the wasted transfer is gone.
+// With --out the target IS o.out, bytes the user typed, echoed raw exactly as
+// outputDirError echoes `dir` (saferune does not apply to user input, #393).
+// Otherwise its leaf is the SERVER's file name (see targetPath), so it is
+// sanitised.
+func checkTargetNotDir(target string, o *downloadOpts) error {
+	info, err := os.Lstat(target)
+	if err != nil || !info.IsDir() {
+		return nil
+	}
+	if o.out != "" {
+		return fmt.Errorf("refusing to download: --out %s is an existing directory, not a file path — pass a file path inside it, or use --out-dir to save the file there under its server name", o.out)
+	}
+	// The advice names only flags the current mode accepts: --out conflicts with
+	// --all and with --layout, and --out-dir conflicts with --layout, so a hint
+	// naming them there would send the user straight into a usage error.
+	advice := "move it aside, or choose another path with --out <file> or --out-dir <dir>"
+	switch {
+	case o.layout != "":
+		advice = "move it aside"
+	case o.all:
+		advice = "move it aside, or choose another directory with --out-dir <dir>"
+	}
+	return fmt.Errorf("refusing to download: target %s is an existing directory — %s", safeTermSingle(target), advice)
+}
+
 // checkOutputDir predicts, WITHOUT creating anything, whether the real run's
 // os.MkdirAll(dir) would fail (civitai/cli#963), and returns an error in the
 // real run's wording ("create output directory <dir>: …") — or nil. For a

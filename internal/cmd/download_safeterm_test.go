@@ -602,9 +602,15 @@ type dlFakeDownloader struct {
 	err  error  // returned instead of a response
 	body string // streamed when err == nil
 	code int
+	// onRequest, when set, runs as the request is made — AFTER downloadOne's
+	// up-front checks — so a test can change the disk under a transfer.
+	onRequest func()
 }
 
 func (d dlFakeDownloader) DownloadFile(_ context.Context, _ string) (*http.Response, error) {
+	if d.onRequest != nil {
+		d.onRequest()
+	}
 	if d.err != nil {
 		return nil, d.err
 	}
@@ -781,16 +787,21 @@ func TestDownloadOneErrorsSanitizeTheServerName(t *testing.T) {
 	t.Run("install", func(t *testing.T) {
 		// A non-empty DIRECTORY at target, so the final os.Rename fails and the
 		// cause is an *os.LinkError — which renders BOTH paths raw, with no
-		// quoting. presentTargetSatisfies already returns false for a directory,
-		// so the download runs to completion and the failure is the install.
+		// quoting. Since civitai/cli#1027 a directory ALREADY at target is refused
+		// up front (checkTargetNotDir), so the directory is created as the request
+		// is made — the race that refusal cannot close, and the one way left to
+		// reach this install failure.
 		root := t.TempDir()
 		target := filepath.Join(root, dlHostileName)
-		if err := os.MkdirAll(filepath.Join(target, "occupied"), 0o755); err != nil {
-			t.Fatalf("CONTROL failure, not a finding: %v", err)
-		}
+		var mkErr error
 		var out, errb bytes.Buffer
-		dl := dlFakeDownloader{body: body, code: http.StatusOK}
+		dl := dlFakeDownloader{body: body, code: http.StatusOK, onRequest: func() {
+			mkErr = os.MkdirAll(filepath.Join(target, "occupied"), 0o755)
+		}}
 		_, err := downloadOne(context.Background(), dl, &out, &errb, newFile(sha256hex(body)), target, &downloadOpts{})
+		if mkErr != nil {
+			t.Fatalf("CONTROL failure, not a finding: %v", mkErr)
+		}
 		if err == nil {
 			t.Fatal("CONTROL failure, not a finding: rename onto a non-empty directory succeeded")
 		}
