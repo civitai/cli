@@ -468,6 +468,25 @@ func blobStatusError(status int, name string) (err error) {
 // of it.
 func downloadBlobTo(ctx context.Context, fetch blobFetcher, out, errw io.Writer, fileURL, target string, force bool) error {
 	name := filepath.Base(target)
+	// An existing real DIRECTORY at target can never be installed: the rename
+	// of the .part over it fails, so before civitai/cli#1030 the blob was
+	// fetched IN FULL first and then thrown away. Refused before the fetch,
+	// --force or not (--force replaces a file, never a directory). Same
+	// predicate as `download`'s checkTargetNotDir (#1027), so a symlink to a
+	// directory is still written: the rename replaces the link.
+	//
+	// It stays HERE, per output, not in downloadOutputs' pre-check over every
+	// job: an earlier output that can be saved still is, exactly as before —
+	// only the doomed transfer is skipped. The error is untagged → exit 1, the
+	// code the failed rename already exited with (an *os.LinkError is not a
+	// network error, cmd/civitai's isNetworkErr).
+	//
+	// The advice names only generate's own output flags, both valid whenever
+	// this runs (--no-download never reaches it). `target` is MIXED-origin and
+	// gated for the reason the overwrite refusal below gives.
+	if isRealDirectory(target) {
+		return fmt.Errorf("refusing to download to %s: it is an existing directory, which --force does not replace — move it aside, or write somewhere else with --out-dir <dir> or --out-name <template>", safeTermSingle(target))
+	}
 	if !force {
 		if info, err := os.Stat(target); err == nil && !info.IsDir() {
 			return fmt.Errorf("refusing to overwrite the existing file %s — pass --force to replace it, or --out-dir <dir> to write somewhere else", safeTermSingle(target))

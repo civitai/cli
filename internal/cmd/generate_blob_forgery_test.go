@@ -93,9 +93,10 @@ func TestBlobStatusErrorCannotForgeALine(t *testing.T) {
 	}
 }
 
-// TestDownloadBlobToErrorsCannotForgeALine drives all four surfaces — the
-// overwrite refusal, both `%s: %w` pairs and the `Saved` line — each as its own
-// subtest, each mutation-verified alone.
+// TestDownloadBlobToErrorsCannotForgeALine drives all five surfaces — the
+// overwrite refusal, the existing-directory refusal (civitai/cli#1030), both
+// `%s: %w` pairs and the `Saved` line — each as its own subtest, each
+// mutation-verified alone.
 //
 // 🔴 IT CLAIMED ALL FOUR AND DROVE TWO. An audit measured it: ungating `install
 // %s`'s operand alone SURVIVED the whole suite, and ungating the `Saved` line
@@ -123,6 +124,27 @@ func TestDownloadBlobToErrorsCannotForgeALine(t *testing.T) {
 		assertOneLine(t, "downloadBlobTo (refusing to overwrite)", err.Error())
 	})
 
+	// civitai/cli#1030's directory-target refusal names the same MIXED-origin
+	// target, whose leaf carries the server's {workflow}.
+	t.Run("directory-target refusal", func(t *testing.T) {
+		target := filepath.Join(t.TempDir(), gbfHostileName)
+		if err := os.MkdirAll(target, 0o755); err != nil {
+			t.Fatalf("CONTROL failure, not a finding: %v", err)
+		}
+		fetch := func(context.Context, string) (*http.Response, error) {
+			return nil, errors.New("fetched: the directory target was not refused first")
+		}
+		err := downloadBlobTo(context.Background(), fetch, io.Discard, io.Discard,
+			"https://example.invalid/blob", target, true)
+		if err == nil {
+			t.Fatal("CONTROL failure, not a finding: a directory target produced no refusal")
+		}
+		if !strings.Contains(err.Error(), "is an existing directory") {
+			t.Fatalf("CONTROL failure, not a finding: reached a different error: %v", err)
+		}
+		assertOneLine(t, "downloadBlobTo (existing directory)", err.Error())
+	})
+
 	// 🔴 THESE TWO SUBTESTS EXIST BECAUSE THE DOC ABOVE CLAIMED THEM AND THE
 	// TEST DID NOT DRIVE THEM. Measured by this PR's nine-axis audit: ungating
 	// `install %s`'s operand alone SURVIVED the whole suite, and ungating the
@@ -135,11 +157,17 @@ func TestDownloadBlobToErrorsCannotForgeALine(t *testing.T) {
 		target := filepath.Join(dir, gbfHostileName)
 		// os.Rename fails when the destination is a DIRECTORY, and the error is
 		// an *os.LinkError carrying both paths — so the cause repeats the
-		// hostile bytes the operand already holds.
-		if err := os.MkdirAll(target, 0o755); err != nil {
+		// hostile bytes the operand already holds. Since civitai/cli#1030 a
+		// directory ALREADY at target is refused before the fetch, so it is
+		// created as the request is made — the race that refusal cannot close,
+		// and the one way left to reach this install failure.
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			t.Fatalf("CONTROL failure, not a finding: %v", err)
 		}
 		fetch := func(context.Context, string) (*http.Response, error) {
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				t.Fatalf("CONTROL failure, not a finding: %v", err)
+			}
 			return &http.Response{
 				StatusCode:    http.StatusOK,
 				Body:          io.NopCloser(strings.NewReader("payload")),

@@ -17,6 +17,17 @@ func outputDirError(dir string, err error) error {
 	return fmt.Errorf("create output directory %s: %w", dir, err)
 }
 
+// isRealDirectory is the ONE predicate for "this download target is an existing
+// real directory, so the final rename of its .part can never succeed" — shared by
+// `download` (checkTargetNotDir, civitai/cli#1027) and `generate`
+// (downloadBlobTo, civitai/cli#1030), which word their refusals differently
+// because their flags differ. os.Lstat, not os.Stat: a SYMLINK to a directory is
+// not one, because os.Rename replaces the link itself and succeeds.
+func isRealDirectory(target string) bool {
+	info, err := os.Lstat(target)
+	return err == nil && info.IsDir()
+}
+
 // checkTargetNotDir is the ONE refusal of a target that is an existing real
 // directory (civitai/cli#1027), shared by the real run (downloadOne) and the
 // dry-run plan (printDownloadPlan) so the two cannot drift. Without it the real
@@ -37,8 +48,7 @@ func outputDirError(dir string, err error) error {
 // Otherwise its leaf is the SERVER's file name (see targetPath), so it is
 // sanitised.
 func checkTargetNotDir(target string, o *downloadOpts) error {
-	info, err := os.Lstat(target)
-	if err != nil || !info.IsDir() {
+	if !isRealDirectory(target) {
 		return nil
 	}
 	if o.out != "" {
