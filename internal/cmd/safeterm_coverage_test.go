@@ -547,12 +547,17 @@ var safeTermCoveredBy = map[string]safeTermCoverage{
 	"joinQuoted": {notCovered,
 		"the quoted key list in an --input parse error"},
 	"downloadBlobTo": {"TestDownloadBlobToErrorsCannotForgeALine",
-		"generate's blob transfer — all five surfaces DRIVEN, not merely listed: the overwrite " +
-			"refusal, the existing-directory refusal (civitai/cli#1030), both `%s: %w` pairs (operand AND wrapped " +
+		"generate's blob transfer — all four surfaces DRIVEN, not merely listed: the overwrite " +
+			"refusal, both `%s: %w` pairs (operand AND wrapped " +
 			"cause) and the `Saved` line, carrying the server-derived leaf and the mixed-origin " +
 			"target (civitai/cli#574). Its `create output directory` line is deliberately UNGATED " +
 			"and pinned the OTHER way by TestCreateOutputDirectoryStaysUngated, because that value " +
 			"is the user's own --out-dir"},
+	"outputDirTargetError": {"TestDownloadBlobToErrorsCannotForgeALine",
+		"the civitai/cli#1030 refusal of a generate output target that is an existing directory, " +
+			"shared by downloadOutputs' before-any-bytes check and downloadBlobTo's fallback; the " +
+			"`directory-target refusal` subtest drives it through downloadBlobTo. The target is " +
+			"planOutputTarget's: the server's {workflow} expands into the leaf"},
 	"downloadOutputs": {"TestDownloadOutputsErrorsCannotForgeALine",
 		"all THREE of this function's error surfaces, one subtest each, each mutation-verified alone. " +
 			"They do NOT carry the same value, and saying they did is what let two of them go " +

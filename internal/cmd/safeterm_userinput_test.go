@@ -97,6 +97,7 @@ var bareIdentArgs = map[string]string{
 	// --- download path ------------------------------------------------------
 	"checkTargetCollisions::target":  "MIXED: --out verbatim, else filepath.Base(SERVER file name) — see targetPath. The refusal that is the only thing between the user and a silent overwrite",
 	"downloadBlobTo::target":         "MIXED: on generate's `Saved <target>` line. NOT via targetPath — on this path the target comes from planOutputTarget(o.outName,…), so the user half is the --out-name TEMPLATE rather than --out",
+	"outputDirTargetError::target":   "MIXED: as downloadBlobTo::target — planOutputTarget(o.outName,…), the user's --out-dir as the directory and the server's {workflow} in the leaf; on generate's existing-directory refusal (civitai/cli#1030)",
 	"downloadOne::target":            "MIXED: as targetPath, on the install error and the `Saved` line",
 	"presentTargetSatisfies::target": "MIXED: as targetPath, on the two `already present` lines",
 	"checkTargetNotDir::target":      "SERVER-LEAFED: only the non---out arm gates it, where targetPath built it as --out-dir/--layout dir joined with filepath.Base(SERVER file name); the --out arm prints o.out raw, because there the whole target is the user's own bytes (civitai/cli#1027)",

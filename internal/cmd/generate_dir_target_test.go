@@ -14,10 +14,11 @@ import (
 // Regression coverage for civitai/cli#1030, the `generate` twin of #1027: an
 // output target that is an existing REAL directory. downloadBlobTo refused an
 // existing FILE there but not a directory, so the blob was fetched in full and
-// the final rename of its .part then failed (exit 1). It is now refused BEFORE
-// the fetch, with the same exit code. Stop-vs-continue is unchanged: outputs
-// before the refused one are still saved, the ones after it are still not
-// fetched. A SYMLINK to a directory is still written — the rename replaces it.
+// the final rename of its .part then failed (exit 1). It is now refused with the
+// same exit code BEFORE ANY output is fetched — downloadOutputs checks every
+// target first, as it already did for existing files and duplicate names — so
+// a directory at output 2 no longer lets output 1 be fetched and saved first.
+// A SYMLINK to a directory is still written — the rename replaces it.
 
 func genDirRefusal(target string) string {
 	return "refusing to download to " + target + ": it is an existing directory, which --force does not replace — move it aside, or write somewhere else with --out-dir <dir> or --out-name <template>"
@@ -55,12 +56,12 @@ func TestGenerateRefusesAnOutputTargetThatIsAnExistingDirectory(t *testing.T) {
 		name      string
 		dirOutput int // which output's target is pre-created as a directory
 		force     bool
-		wantSeen  int // blob requests: only outputs BEFORE the directory are fetched
+		wantSeen  int // blob requests: none — every target is checked before any fetch
 		wantSaved []string
 	}{
-		{"second output, no --force", 2, false, 1, []string{"wf_123-1.jpeg"}},
-		{"second output, --force", 2, true, 1, []string{"wf_123-1.jpeg"}},
-		{"first output stops the run", 1, false, 0, nil},
+		{"second output, no --force", 2, false, 0, nil},
+		{"second output, --force", 2, true, 0, nil},
+		{"first output, no --force", 1, false, 0, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -83,7 +84,7 @@ func TestGenerateRefusesAnOutputTargetThatIsAnExistingDirectory(t *testing.T) {
 				t.Errorf("the blob host saw %d request(s), want %d — the directory target must be refused before its fetch", len(seen), tc.wantSeen)
 			}
 
-			// Stop-vs-continue unchanged: earlier outputs saved, later ones not.
+			// Nothing is saved: the refusal comes before the first byte moves.
 			for _, name := range tc.wantSaved {
 				if b, err := os.ReadFile(filepath.Join(dir, name)); err != nil || !strings.HasPrefix(string(b), "image-bytes") {
 					t.Errorf("%s should have been saved before the refusal: %q, %v", name, b, err)

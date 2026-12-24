@@ -485,7 +485,7 @@ func downloadBlobTo(ctx context.Context, fetch blobFetcher, out, errw io.Writer,
 	// this runs (--no-download never reaches it). `target` is MIXED-origin and
 	// gated for the reason the overwrite refusal below gives.
 	if isRealDirectory(target) {
-		return fmt.Errorf("refusing to download to %s: it is an existing directory, which --force does not replace — move it aside, or write somewhere else with --out-dir <dir> or --out-name <template>", safeTermSingle(target))
+		return outputDirTargetError(target)
 	}
 	if !force {
 		if info, err := os.Stat(target); err == nil && !info.IsDir() {
@@ -585,6 +585,17 @@ func downloadOutputs(ctx context.Context, fetch blobFetcher, out, errw io.Writer
 		byTarget[target] = i + 1
 		jobs = append(jobs, job{url: *o.URL, target: target})
 	}
+	// A target that is an existing real directory is a collision too, and like
+	// the duplicate-name one --force does not override it (a rename cannot
+	// replace a directory). Checked here, over every job, so it is found before
+	// the first byte moves rather than after earlier outputs were fetched
+	// (civitai/cli#1031 round 0). downloadBlobTo keeps the same check as the
+	// fallback for a directory that appears after this point.
+	for _, j := range jobs {
+		if isRealDirectory(j.target) {
+			return nil, outputDirTargetError(j.target)
+		}
+	}
 	if !force {
 		var clashes []string
 		for _, j := range jobs {
@@ -658,4 +669,14 @@ func downloadOutputs(ctx context.Context, fetch blobFetcher, out, errw io.Writer
 		written = append(written, j.target)
 	}
 	return written, nil
+}
+
+// outputDirTargetError is the refusal of an output target that is an existing
+// real directory (civitai/cli#1030), shared by downloadOutputs' before-any-bytes
+// check and downloadBlobTo's fallback so the two cannot drift. The advice names
+// only generate's own output flags. `target` is MIXED-origin (the server's
+// {workflow} in the leaf) and is gated for the reason downloadOutputs' overwrite
+// refusal gives.
+func outputDirTargetError(target string) error {
+	return fmt.Errorf("refusing to download to %s: it is an existing directory, which --force does not replace — move it aside, or write somewhere else with --out-dir <dir> or --out-name <template>", safeTermSingle(target))
 }
