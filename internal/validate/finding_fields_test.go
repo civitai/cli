@@ -132,6 +132,9 @@ func findingFieldLedger() []fieldExpectation {
 		{`auth "oauth" requires the user:read:self scope`, "scopes",
 			"the array the author must ADD user:read:self to; the other way out " +
 				"(auth \"block-token\") is named in the message"},
+		{`auth "oauth" cannot be combined with app storage`, "scopes",
+			"the array holding the conflicting scopes the message names and tells the author to " +
+				"remove; the other way out (auth \"block-token\") is named in the message"},
 
 		// --- semantic.go: goodsChecks -----------------------------------
 		// PER-ELEMENT-AND-SUB-KEY throughout, unlike the sensitive-scope rule
