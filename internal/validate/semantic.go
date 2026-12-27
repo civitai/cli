@@ -196,6 +196,12 @@ func semanticChecks(generic any) []Finding {
 	// instead of eating a server 400 after a full package+submit round-trip.
 	errs = append(errs, sensitiveScopeJustificationChecks(m)...)
 
+	// `auth: "oauth"` cannot be combined with any `apps:storage:*` scope — the
+	// server refuses it at submit (block-manifest-validator:
+	// oauthAppStorageConflictError). Same contract as the mirror above: the
+	// server's exact sentence, locally, naming the conflicting scopes.
+	errs = append(errs, oauthAppStorageConflictChecks(m)...)
+
 	// `auth: "oauth"` must declare `user:read:self` — the server refuses it at
 	// submit (block-manifest-validator: oauthMissingBaselineScopeError). Same
 	// contract as the mirror above: the server's exact sentence, locally.
@@ -591,6 +597,81 @@ func oauthBaselineScopeChecks(generic map[string]any) []Finding {
 		}
 	}
 	return []Finding{newFinding("scopes", oauthMissingBaselineScopeMessage)}
+}
+
+// APP_STORAGE_SCOPES mirrors APP_STORAGE_SCOPES in the server's
+// block-scope.constants.ts: the app-storage family `auth: "oauth"` cannot be
+// combined with. A server-side addition to the family must be added here in
+// the same breath.
+var APP_STORAGE_SCOPES = map[string]struct{}{
+	"apps:storage:read":         {},
+	"apps:storage:write":        {},
+	"apps:storage:shared:read":  {},
+	"apps:storage:shared:write": {},
+	"apps:storage":              {},
+	"apps:storage:publish":      {},
+	"apps:storage:import":       {},
+}
+
+// appStorageScopesIn returns the declared scopes that belong to APP_STORAGE_SCOPES,
+// in declaration order and without deduping — mirroring the server's
+// appStorageScopesIn so the error names the scopes the way the author typed
+// them. Non-string entries are ignored: the schema already reports those, and
+// one malformed entry must not become a second, confusing finding.
+func appStorageScopesIn(scopes []any) []string {
+	var out []string
+	for _, e := range scopes {
+		scope, ok := e.(string)
+		if !ok {
+			continue
+		}
+		if _, ok := APP_STORAGE_SCOPES[scope]; ok {
+			out = append(out, scope)
+		}
+	}
+	return out
+}
+
+// oauthAppStorageConflictMessage is the server's oauthAppStorageConflictError
+// (civitai → src/server/services/block-manifest-validator.service.ts), byte
+// for byte. A test pins the whole rendered string; change both together.
+func oauthAppStorageConflictMessage(conflictingScopes []string) string {
+	named := strings.Join(conflictingScopes, ", ")
+	return `auth "oauth" cannot be combined with app storage: this manifest declares ` + named + `. ` +
+		`App storage is served to a BLOCK TOKEN only today — an auth "oauth" app is minted an ` +
+		`opaque OAuth access token instead of a block JWT, and the app-storage resolvers ` +
+		`re-verify that bearer as a block JWT, so every storage read and write returns 401 as ` +
+		`soon as a viewer signs in (it appears to work while signed out, because an anonymous ` +
+		`viewer is still minted a block JWT). Fix it either way: set "auth" to "block-token", ` +
+		`or remove ` + named + ` from "scopes". This is a CURRENT limitation, not a permanent one — ` +
+		`teaching the app-storage resolvers to accept the claims the block-scope middleware ` +
+		`has already resolved is the intended fix, and this rule is expected to be lifted then.`
+}
+
+// oauthAppStorageConflictChecks refuses `auth: "oauth"` alongside any app-storage
+// scope, mirroring the server rule. App storage re-verifies the bearer as a
+// block JWT, so an OAuth-minted app 401s on every storage read and write once a
+// viewer signs in — while appearing to work signed out.
+//
+// Mirrors the server's conditions exactly: `auth` must EQUAL "oauth" (an invalid
+// value is the schema's finding, not this one), `scopes` must be an array (a
+// non-array is the schema's finding too), and non-string entries are ignored.
+//
+// FIELD: `scopes` — the array holding the conflicting scopes the message names.
+// Setting `auth` to "block-token" is the other way out, and the message names it.
+func oauthAppStorageConflictChecks(generic map[string]any) []Finding {
+	if auth, _ := generic["auth"].(string); auth != "oauth" {
+		return nil
+	}
+	scopes, ok := generic["scopes"].([]any)
+	if !ok {
+		return nil
+	}
+	conflicting := appStorageScopesIn(scopes)
+	if len(conflicting) == 0 {
+		return nil
+	}
+	return []Finding{newFinding("scopes", oauthAppStorageConflictMessage(conflicting))}
 }
 
 // scopeJustificationChecks enforces that every key in scopeJustifications is a
