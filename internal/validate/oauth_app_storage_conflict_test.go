@@ -38,9 +38,12 @@ func TestOauthAppStorageConflictChecks(t *testing.T) {
 			map[string]any{"auth": "oauth", "scopes": []any{"user:read:self", "apps:storage:read"}}, true, wantOauthAppStorageConflictRefusal},
 		{"oauth with bare apps:storage → refused naming it",
 			map[string]any{"auth": "oauth", "scopes": []any{"apps:storage"}}, true, wantConflictNamed("apps:storage")},
-		{"oauth with every storage scope names them in declaration order",
-			map[string]any{"auth": "oauth", "scopes": []any{"apps:storage:import", "apps:storage:shared:read", "apps:storage"}},
-			true, wantConflictNamed("apps:storage:import, apps:storage:shared:read, apps:storage")},
+		{"oauth with all seven storage scopes names them in declaration order",
+			map[string]any{"auth": "oauth", "scopes": []any{
+				"apps:storage:import", "apps:storage:shared:read", "apps:storage",
+				"apps:storage:write", "apps:storage:shared:write", "apps:storage:publish", "apps:storage:read"}},
+			true, wantConflictNamed("apps:storage:import, apps:storage:shared:read, apps:storage, " +
+				"apps:storage:write, apps:storage:shared:write, apps:storage:publish, apps:storage:read")},
 		{"oauth with a repeated storage scope keeps the repeat (server filter does not dedupe)",
 			map[string]any{"auth": "oauth", "scopes": []any{"apps:storage:read", "apps:storage:read"}},
 			true, wantConflictNamed("apps:storage:read, apps:storage:read")},
@@ -82,6 +85,34 @@ func TestOauthAppStorageConflictChecks(t *testing.T) {
 				t.Errorf("field = %q, want %q", got[0].Field, "scopes")
 			}
 		})
+	}
+}
+
+// TestAppStorageScopesMatchTheSchemaFamily pins APP_STORAGE_SCOPES to the
+// vendored schema's scope enum, filtered the way the server derives its set
+// (isAppStorageScope: `apps:storage` itself or anything under `apps:storage:`).
+// A re-vendor that adds a storage scope fails here until the Go set gains it,
+// and dropping a member from the Go set fails here too — the hand-kept list
+// cannot drift in either direction unnoticed.
+func TestAppStorageScopesMatchTheSchemaFamily(t *testing.T) {
+	want := map[string]struct{}{}
+	for _, s := range schemaEnum(t, "properties", "scopes", "items", "enum") {
+		if s == "apps:storage" || strings.HasPrefix(s, "apps:storage:") {
+			want[s] = struct{}{}
+		}
+	}
+	if len(want) == 0 {
+		t.Fatal("the schema's scope enum has no apps:storage* entry — the filter or the schema path is wrong")
+	}
+	for s := range want {
+		if _, ok := APP_STORAGE_SCOPES[s]; !ok {
+			t.Errorf("schema declares app-storage scope %q but APP_STORAGE_SCOPES lacks it", s)
+		}
+	}
+	for s := range APP_STORAGE_SCOPES {
+		if _, ok := want[s]; !ok {
+			t.Errorf("APP_STORAGE_SCOPES has %q, which is not an apps:storage* scope in the schema", s)
+		}
 	}
 }
 
