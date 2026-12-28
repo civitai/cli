@@ -536,7 +536,7 @@ func TestReadAPILimitFlagUsageIsDerived(t *testing.T) {
 // on, and it is the one a copy-paste gets wrong silently: these six list
 // commands do NOT page the same way. models/images take both --page and
 // --cursor; articles/collections are cursor-only (a keyset feed, no --page);
-// tags/creators are page-only (a classic page envelope, no cursor).
+// tags/creators are page-only in the CLI (their endpoints do take a cursor).
 //
 // The expectation is read off the command's OWN FLAGS, never a table, so the
 // guard cannot drift from the tree. Absence is required to be DOCUMENTED rather
@@ -1030,5 +1030,31 @@ func readAPIBodyFor(path string, q url.Values) string {
 		return `{"id":1234,"name":"c","type":"Model","read":"Public","isPublic":true}`
 	default:
 		return `{"items":[],"metadata":{}}`
+	}
+}
+
+// TestPageOnlyHelpPointsAtTheAPICursor pins that the page-only commands blame the
+// CLI, not the endpoint, for the missing --cursor: both endpoints accept one, and
+// it is the only way past the page cap.
+func TestPageOnlyHelpPointsAtTheAPICursor(t *testing.T) {
+	want := map[string]string{
+		"creators search": "GET /api/v1/creators?cursor=0",
+		"tags search":     "GET /api/v1/tags?cursor=0",
+	}
+	seen := 0
+	for _, n := range readAPINodes(t) {
+		start, ok := want[n.path]
+		if !ok {
+			continue
+		}
+		seen++
+		for _, s := range []string{start, "metadata.nextPage", "10,000 results"} {
+			if !strings.Contains(n.cmd.Long, s) {
+				t.Errorf("`%s` help does not mention %q:\n%s", n.path, s, n.cmd.Long)
+			}
+		}
+	}
+	if seen != len(want) {
+		t.Fatalf("checked %d page-only commands, want %d", seen, len(want))
 	}
 }

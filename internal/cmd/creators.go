@@ -47,12 +47,12 @@ func newCreatorsSearchCmd() *cobra.Command {
 		Short: "Search creators (GET /api/v1/creators)",
 		Long: `Search creators via GET /api/v1/creators.
 
---query matches the username; omit it to page the whole creator list.
+--query matches any part of the username; omit it to page the whole list.
 ` + limitRule(creatorsLimitMax) + `.
 
-Paging is --page only. This endpoint answers with the classic page envelope
-(total items, current page, total pages) and no cursor, so there is no --cursor
-here. The footer prints the next --page while the response says there is one.
+` + pageOnlyNote("/api/v1/creators") + `
+
+The footer prints the next --page while the response says there is one.
 
 Each row is USERNAME, MODELS (that creator's published model count) and LINK
 (the equivalent models query on the website). To list the models themselves,

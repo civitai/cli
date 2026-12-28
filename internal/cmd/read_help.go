@@ -140,6 +140,18 @@ printed under the results. The API caps page × limit at 1000 and answers 429
 past it — the CLI reports that cap as a usage mistake, not a rate limit, so a
 retry loop does not spin on it.`
 
+// pageOnlyNote is the ONE statement of paging for the two commands that offer
+// --page without --cursor (creators, tags). The ENDPOINTS do take a cursor; it is
+// the CLI that has no flag for it, so the note points at the API for a full read.
+// The 10,000 cap and the 400 are SERVER facts, measured against civitai.com
+// 2026-12; nothing in this repo can catch them going stale.
+func pageOnlyNote(path string) string {
+	return `Paging is --page only; there is no --cursor here. --page reaches the first
+10,000 results: past that the API answers 400 and names the last page you can
+request. To read the full list, call the API directly: start with
+GET ` + path + `?cursor=0 and follow metadata.nextPage.`
+}
+
 // serverOwnedEnumNote is the honest statement about the ENUM-VALUED filters —
 // --type, --sort, --period: the CLI does not model those value sets AT ALL.
 //
