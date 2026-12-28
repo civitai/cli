@@ -49,12 +49,13 @@ func newTagsSearchCmd() *cobra.Command {
 		Short: "Search tags (GET /api/v1/tags)",
 		Long: `Search model tags via GET /api/v1/tags.
 
---query matches the tag name; omit it to page the whole tag list.
+--query matches the start of the tag name; omit it to page the whole tag list.
 ` + limitRule(tagsLimitMax) + `.
 
-Paging is --page only. This endpoint answers with the classic page envelope
-(total items, current page, total pages) and no cursor, so there is no --cursor
-here. The footer prints the next --page while the response says there is one.
+` + pageOnlyNote("/api/v1/tags") + `
+
+The API reports no real totals for tags, so the footer cannot tell you there is
+a next page: raise --page until a page holds fewer rows than --limit.
 
 Each row is a tag NAME and a LINK. The name is what
 ` + "`civitai models search --tag <name>`" + ` takes — that is the follow-up this

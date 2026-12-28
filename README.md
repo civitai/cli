@@ -1741,7 +1741,9 @@ which repeats every flag you passed so pasting it continues the same search.
 `models`/`images` support both shallow `--page` and deep `--cursor` paging (the
 API caps `page*limit` at 1000 and 429s beyond it — prefer `--cursor` for deep
 paging); `articles`/`collections` are **cursor-only** (keyset feed — no
-`--page`); `tags`/`creators` are `--page`-only. Each endpoint caps `--limit`
+`--page`); `tags`/`creators` are `--page`-only here and stop at 10,000 results
+(the API answers 400 past that; to read the full list, call it directly with
+`cursor=0` and follow `metadata.nextPage`). Each endpoint caps `--limit`
 (models/articles/collections 100; images/tags/creators 200). An explicit
 `--page` below the endpoint's first page — 1 for `models`/`images`, 0 for
 `tags`/`creators` — is a usage error (exit `2`), never silently dropped.
