@@ -58,6 +58,9 @@ type Metadata struct {
 	PageSize    *int            `json:"pageSize,omitempty"`
 	TotalItems  *int            `json:"totalItems,omitempty"`
 	TotalPages  *int            `json:"totalPages,omitempty"`
+	// HasMore is sent by creators when filtered by query, where the totals are
+	// only lower bounds. When present it decides whether a next page exists.
+	HasMore *bool `json:"hasMore,omitempty"`
 }
 
 // CursorString renders nextCursor as a bare string (unquoting a JSON string

@@ -90,7 +90,7 @@ website.
 				return emitJSON(cmd, res.Raw)
 			}
 			printTagList(cmd, res.Items)
-			printPageFooter(cmd, "civitai tags search", res.Metadata)
+			printPageFooter(cmd, "civitai tags search", dropPlaceholderTotals(res.Metadata))
 			return nil
 		},
 	}
@@ -99,6 +99,22 @@ website.
 	cmd.Flags().IntVar(&page, "page", 0, "page number")
 	bindReadFlags(cmd)
 	return cmd
+}
+
+// dropPlaceholderTotals removes the totals GET /api/v1/tags sends on every page,
+// whatever the real count: 0 items, 1 page. With no totals the response cannot
+// say whether a next page exists, so the footer must not hint at one. Any other
+// totals are kept.
+func dropPlaceholderTotals(m civitai.Metadata) civitai.Metadata {
+	if m.TotalItems == nil || *m.TotalItems != 0 || m.TotalPages == nil || *m.TotalPages != 1 {
+		return m
+	}
+	m.TotalItems, m.TotalPages = nil, nil
+	if m.HasMore == nil {
+		unknown := false
+		m.HasMore = &unknown
+	}
+	return m
 }
 
 func printTagList(cmd *cobra.Command, items []civitai.TagItem) {
