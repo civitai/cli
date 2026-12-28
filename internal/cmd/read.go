@@ -249,6 +249,15 @@ func replayFlags(cmd *cobra.Command) string {
 	return " " + strings.Join(words, " ")
 }
 
+// hasNextPage reports whether a page-numbered response has a page after it. The
+// server's hasMore wins when sent: the totals beside it are lower bounds.
+func hasNextPage(m civitai.Metadata) bool {
+	if m.HasMore != nil {
+		return *m.HasMore
+	}
+	return m.TotalPages == nil || max(*m.CurrentPage, 1) < *m.TotalPages
+}
+
 // printPageFooter prints a compact pagination footer + a hint for fetching the
 // next page, when the endpoint returned enough to page. The hint is cmdPath, the
 // flags the user explicitly passed (replayFlags), and the next --cursor/--page.
@@ -283,7 +292,7 @@ func printPageFooter(cmd *cobra.Command, cmdPath string, m civitai.Metadata) {
 		// space and pipes on the `|`. shellQuote (not a bare '%s') so a cursor
 		// carrying a `'` cannot close the quote early.
 		fmt.Fprintf(out, "next page: %s%s --cursor %s\n", cmdPath, replayFlags(cmd), shellQuote(cursor))
-	case m.CurrentPage != nil && (m.TotalPages == nil || max(*m.CurrentPage, 1) < *m.TotalPages):
+	case m.CurrentPage != nil && hasNextPage(m):
 		// tags/creators accept page 0, which the server pages exactly like page 1
 		// (it skips nothing) while reporting currentPage 0 — so "current + 1"
 		// would hint --page 1 and hand back the same rows. Count page 0 as 1.

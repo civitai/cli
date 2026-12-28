@@ -287,6 +287,43 @@ func TestTagsSearchPageZeroHintSkipsToPageTwo(t *testing.T) {
 	}
 }
 
+// Review follow-up on #1033: the footer must not print totals the server made up,
+// and must believe hasMore over totals that are only lower bounds. The metadata
+// is what civitai.com sent for each request on 2026-12-28.
+func TestPageFooterTrustsOnlyRealTotals(t *testing.T) {
+	const row = `{"items":[{"name":"x","username":"x","link":"l"}],"metadata":`
+	cases := []struct {
+		name, body string
+		args       []string
+		want       string // the whole footer
+	}{
+		{"tags placeholder totals", row + `{"totalItems":0,"currentPage":1,"pageSize":2,"totalPages":1}}`,
+			[]string{"tags", "search"}, "\npage 1\n"},
+		{"creators page 0 with more", row + `{"totalItems":3,"currentPage":0,"pageSize":2,"totalPages":1,"hasMore":true}}`,
+			[]string{"creators", "search", "--query", "art", "--page", "0"},
+			"\ntotal items: 3  ·  page 0/1\nnext page: civitai creators search --query=art --page 2\n"},
+		{"creators last page", row + `{"totalItems":3,"currentPage":2,"pageSize":2,"totalPages":2,"hasMore":false}}`,
+			[]string{"creators", "search", "--query", "art", "--page", "2"},
+			"\ntotal items: 3  ·  page 2/2\n"},
+		{"creators genuine zero", `{"items":[],"metadata":{"totalItems":0,"currentPage":1,"pageSize":20,"totalPages":1,"hasMore":false}}`,
+			[]string{"creators", "search", "--query", "zzz"},
+			"\ntotal items: 0  ·  page 1/1\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			recordReads(t, tc.body)
+			out, _, err := run(t, tc.args...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, footer, _ := strings.Cut(out, "\n\n")
+			if got := "\n" + footer; got != tc.want {
+				t.Errorf("footer = %q, want %q\nfull output:\n%s", got, tc.want, out)
+			}
+		})
+	}
+}
+
 // The footer prints the server's cursor; an escape sequence in it must not
 // reach the terminal on either the `next cursor:` line or the hint.
 func TestPrintPageFooterStripsCursorEscapes(t *testing.T) {
